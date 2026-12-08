@@ -16,6 +16,146 @@ void vb6_shutdown(void) {
     CoUninitialize();
 }
 
+void* vb6_load_api(const char* dll_name, const char* proc_name) {
+    if (!dll_name || !proc_name) return NULL;
+    HMODULE hMod = GetModuleHandleA(dll_name);
+    if (!hMod) {
+        hMod = LoadLibraryA(dll_name);
+    }
+    if (!hMod) return NULL;
+    return (void*)GetProcAddress(hMod, proc_name);
+}
+
+// ============================================================================
+// Structured Error Handling & VBA._ErrObject (Hito 19)
+// ============================================================================
+
+typedef struct {
+    int32_t number;
+    char source[256];
+    char description[512];
+    char help_file[256];
+    int32_t help_context;
+} Vb6ErrState;
+
+static Vb6ErrState s_err = { 0, "", "", "", 0 };
+
+static const char* vb6_err_default_description(int32_t number) {
+    switch (number) {
+        case 0: return "";
+        case 5: return "Invalid procedure call or argument";
+        case 6: return "Overflow";
+        case 7: return "Out of memory";
+        case 9: return "Subscript out of range";
+        case 11: return "Division by zero";
+        case 13: return "Type mismatch";
+        case 52: return "Bad file name or number";
+        case 53: return "File not found";
+        case 58: return "File already exists";
+        case 75: return "Path/File access error";
+        case 76: return "Path not found";
+        case 91: return "Object variable or With block variable not set";
+        case 424: return "Object required";
+        case 429: return "ActiveX component can't create object";
+        case 438: return "Object doesn't support this property or method";
+        default: return "Application-defined or object-defined error";
+    }
+}
+
+void vb6_err_clear(void) {
+    s_err.number = 0;
+    s_err.source[0] = '\0';
+    s_err.description[0] = '\0';
+    s_err.help_file[0] = '\0';
+    s_err.help_context = 0;
+}
+
+void vb6_err_raise(int32_t number, const char* source, const char* description, const char* help_file, int32_t help_context) {
+    s_err.number = number;
+    if (source && source[0] != '\0') {
+        strncpy_s(s_err.source, sizeof(s_err.source), source, _TRUNCATE);
+    } else {
+        s_err.source[0] = '\0';
+    }
+    if (description && description[0] != '\0') {
+        strncpy_s(s_err.description, sizeof(s_err.description), description, _TRUNCATE);
+    } else {
+        strncpy_s(s_err.description, sizeof(s_err.description), vb6_err_default_description(number), _TRUNCATE);
+    }
+    if (help_file && help_file[0] != '\0') {
+        strncpy_s(s_err.help_file, sizeof(s_err.help_file), help_file, _TRUNCATE);
+    } else {
+        s_err.help_file[0] = '\0';
+    }
+    s_err.help_context = help_context;
+}
+
+int32_t vb6_err_get_number(void) {
+    return s_err.number;
+}
+
+void vb6_err_set_number(int32_t number) {
+    s_err.number = number;
+}
+
+const char* vb6_err_get_source(void) {
+    return s_err.source;
+}
+
+void vb6_err_set_source(const char* source) {
+    if (source) {
+        strncpy_s(s_err.source, sizeof(s_err.source), source, _TRUNCATE);
+    } else {
+        s_err.source[0] = '\0';
+    }
+}
+
+const char* vb6_err_get_description(void) {
+    return s_err.description;
+}
+
+void vb6_err_set_description(const char* description) {
+    if (description) {
+        strncpy_s(s_err.description, sizeof(s_err.description), description, _TRUNCATE);
+    } else {
+        s_err.description[0] = '\0';
+    }
+}
+
+const char* vb6_err_get_help_file(void) {
+    return s_err.help_file;
+}
+
+void vb6_err_set_help_file(const char* help_file) {
+    if (help_file) {
+        strncpy_s(s_err.help_file, sizeof(s_err.help_file), help_file, _TRUNCATE);
+    } else {
+        s_err.help_file[0] = '\0';
+    }
+}
+
+int32_t vb6_err_get_help_context(void) {
+    return s_err.help_context;
+}
+
+void vb6_err_set_help_context(int32_t ctx) {
+    s_err.help_context = ctx;
+}
+
+int32_t vb6_err_get_last_dll_error(void) {
+    return (int32_t)GetLastError();
+}
+
+int32_t vb6_err_has_error(void) {
+    return s_err.number != 0 ? 1 : 0;
+}
+
+void vb6_err_unhandled(void) {
+    fprintf(stderr, "Run-time error '%d': %s\n", s_err.number, s_err.description);
+    fflush(stderr);
+    exit(1);
+}
+
 int vb6_msgbox(const char* prompt, const char* title, unsigned int buttons) {
     if (!title) {
         title = "VB6 Application";

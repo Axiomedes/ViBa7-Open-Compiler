@@ -39,6 +39,11 @@ pub enum TokenKind {
     ByRef,
     Optional,
     ParamArray,
+    Declare,
+    PtrSafe,
+    Lib,
+    Alias,
+    AddressOf,
 
     // Flow control
     If,
@@ -81,6 +86,7 @@ pub enum TokenKind {
     Identifier(String),
     StringLiteral(String),
     IntegerLiteral(i32),
+    LongLongLiteral(i64),
     DoubleLiteral(f64),
     DateLiteral(String),
 
@@ -314,13 +320,31 @@ impl<'a> Lexer<'a> {
                                 break;
                             }
                         }
-                        // Optional suffix & or %
-                        if self.peek() == Some('&') || self.peek() == Some('%') {
+                        // Optional suffix &, %, or ^ (LongLong)
+                        let mut force_longlong = false;
+                        if self.peek() == Some('^') {
+                            self.advance();
+                            force_longlong = true;
+                        } else if self.peek() == Some('&') || self.peek() == Some('%') {
                             self.advance();
                         }
-                        let val = i32::from_str_radix(&hex_str, 16).unwrap_or(0);
+                        let kind = if force_longlong {
+                            let val = i64::from_str_radix(&hex_str, 16)
+                                .or_else(|_| u64::from_str_radix(&hex_str, 16).map(|u| u as i64))
+                                .unwrap_or(0);
+                            TokenKind::LongLongLiteral(val)
+                        } else if let Ok(val) = i32::from_str_radix(&hex_str, 16) {
+                            TokenKind::IntegerLiteral(val)
+                        } else if let Ok(uval) = u32::from_str_radix(&hex_str, 16) {
+                            TokenKind::IntegerLiteral(uval as i32)
+                        } else {
+                            let val = i64::from_str_radix(&hex_str, 16)
+                                .or_else(|_| u64::from_str_radix(&hex_str, 16).map(|u| u as i64))
+                                .unwrap_or(0);
+                            TokenKind::LongLongLiteral(val)
+                        };
                         tokens.push(Token {
-                            kind: TokenKind::IntegerLiteral(val),
+                            kind,
                             span: Span::new(start_line, start_col, self.line, self.col),
                         });
                         continue;
@@ -379,17 +403,29 @@ impl<'a> Lexer<'a> {
                     }
                 }
 
-                // Optional type suffixes on numbers (e.g. 10&, 10#, 10!)
+                // Optional type suffixes on numbers (e.g. 10&, 10#, 10!, 10^)
+                let mut is_longlong_suffix = false;
                 if let Some(c) = self.peek() {
                     if c == '&' || c == '%' || c == '!' || c == '#' || c == '@' {
                         self.advance();
+                    } else if c == '^'
+                        && !self.peek_next().map_or(false, |n| {
+                            n.is_ascii_alphanumeric() || n == '(' || n == '_' || n == '-' || n == '+'
+                        })
+                    {
+                        self.advance();
+                        is_longlong_suffix = true;
                     }
                 }
 
                 let kind = if is_double {
                     TokenKind::DoubleLiteral(num_str.parse().unwrap_or(0.0))
+                } else if is_longlong_suffix {
+                    TokenKind::LongLongLiteral(num_str.parse::<i64>().unwrap_or(0))
+                } else if let Ok(v32) = num_str.parse::<i32>() {
+                    TokenKind::IntegerLiteral(v32)
                 } else {
-                    TokenKind::IntegerLiteral(num_str.parse().unwrap_or(0))
+                    TokenKind::LongLongLiteral(num_str.parse::<i64>().unwrap_or(0))
                 };
 
                 tokens.push(Token {
@@ -480,6 +516,11 @@ impl<'a> Lexer<'a> {
                     "BYREF" => TokenKind::ByRef,
                     "OPTIONAL" => TokenKind::Optional,
                     "PARAMARRAY" => TokenKind::ParamArray,
+                    "DECLARE" => TokenKind::Declare,
+                    "PTRSAFE" => TokenKind::PtrSafe,
+                    "LIB" => TokenKind::Lib,
+                    "ALIAS" => TokenKind::Alias,
+                    "ADDRESSOF" => TokenKind::AddressOf,
                     "IF" => TokenKind::If,
                     "THEN" => TokenKind::Then,
                     "ELSE" => TokenKind::Else,

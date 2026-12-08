@@ -18,7 +18,7 @@ pub fn check_coercion(from: &VbType, target: &VbType) -> CoercionKind {
         return CoercionKind::Exact;
     }
 
-    if *from == VbType::Variant || *target == VbType::Variant {
+    if *from == VbType::Variant || *target == VbType::Variant || *from == VbType::Any || *target == VbType::Any {
         return CoercionKind::Dynamic;
     }
 

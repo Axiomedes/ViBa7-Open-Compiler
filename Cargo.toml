@@ -11,9 +11,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-authors = ["VB6 Open Compiler Contributors"]
+authors = ["ViBa7 / VB6 Open Compiler Contributors"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Axiomedes/VB6-x64-Open-Compiler"
 

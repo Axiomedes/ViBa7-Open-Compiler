@@ -1,40 +1,39 @@
-# VB6 Open Compiler x64 (`vb6c`)
+# ViBa7 Dual-Target Compiler (`vb7c`)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64%20(PE32%2B)-green.svg)](COMPATIBILITY.md)
+[![Platform: Windows x32 | x64](https://img.shields.io/badge/Platform-Windows%20PE32%20%7C%20PE32%2B-green.svg)](COMPATIBILITY.md)
+[![Protocol: ViBa7 TOOLCHAIN_SPEC 1.0](https://img.shields.io/badge/Protocol-ViBa7%20TOOLCHAIN__SPEC%201.0-orange.svg)](ROADMAP_VB7C.md)
 [![Architecture: Clean Room](https://img.shields.io/badge/Architecture-Clean--Room-brightgreen.svg)](ARCHITECTURE.md)
 [![Tests: 100% Passing](https://img.shields.io/badge/Tests-100%25%20Passing-success.svg)](tests/)
 
-Compilador nativo, independiente, libre y de código abierto para Microsoft Visual Basic 6.0 (VB6), diseñado para compilar proyectos clásicos existentes y generar binarios nativos de Windows de 64 bits (`PE32+`), con cero dependencias de bibliotecas propietarias de 32 bits (`msvbvm60.dll`) y garantizando compatibilidad observable con el comportamiento histórico de VB6 SP6.
+Compilador nativo dual-target (**Win32 PE32** y **Win64 PE32+**), independiente y de código abierto para **ViBa7** y **Visual Basic 6.0**, diseñado para integrarse como compilador satélite oficial del IDE [ViBa7-x86](https://github.com/Axiomedes/ViBa7-x86-NEW-IDE) mediante el contrato formal `TOOLCHAIN_SPEC` v1.0 (CLI + diagnósticos JSON), generando ejecutables nativos de 32 y 64 bits sin dependencias propietarias.
+
+> Evolución directa de `vb6c` → **`vb7c` v0.2.0**. Consulta el plan maestro completo en [`ROADMAP_VB7C.md`](ROADMAP_VB7C.md).
 
 ---
 
 ## 🎯 Objetivos y Principios del Proyecto
 
-1. **Generación Nativa Windows x64 (`IMAGE_FILE_MACHINE_AMD64`)**:
-   - Produce binarios ejecutables PE32+ de 64 bits directos a partir de proyectos `.vbp`, módulos `.bas`, clases `.cls`, formularios `.frm` y recursos `.frx`.
-2. **Implementación de Sala Limpia (*Clean-Room*)**:
-   - Cero uso de decompilaciones, ingeniería inversa de binarios protegidos o filtraciones.
-   - Compatibilidad deducida rigurosamente a partir de documentación pública, especificaciones COM TypeLib IDL (`VB6.OLB`) y pruebas comparativas de comportamiento observable (*Golden Tests*).
-3. **Cero o Mínimas Modificaciones de Código**:
-   - Permite compilar bases de código VB6 existentes preservando la semántica clásica de paso por referencia (`ByRef` por defecto), operadores a nivel de bits, manejo de errores estructurado (`On Error GoTo` / `Resume Next`) y modelo de eventos.
-4. **Cadena de Herramientas de Alto Rendimiento**:
-   - Frontend y análisis semántico desarrollados en Rust para máxima seguridad en memoria y velocidad.
-   - Representación Intermedia (IR) estructurada en bloques básicos (SSA-friendly).
-   - Backend nativo con generación de código LLVM IR y ensamblado a objetos COFF x64.
-   - Enlazador PE32+ nativo con resolución de símbolos y tabla de importaciones Win32.
-   - Runtime en C de sala limpia compilado para arquitectura x86-64.
+1. **Compilación Nativa Dual-Target (`win32` PE32 y `win64` PE32+):**
+   - Genera binarios nativos de Windows tanto en **32 bits (`i686-pc-windows-msvc` / `IMAGE_FILE_MACHINE_I386`)** como en **64 bits (`x86_64-pc-windows-msvc` / `IMAGE_FILE_MACHINE_AMD64`)** a partir de un único código fuente (`.vbp`, `.bas`, `.cls`, `.frm`).
+2. **Integración Nativa con ViBa7-x86 IDE (`TOOLCHAIN_SPEC` v1.0):**
+   - Subcomandos formales `build`, `check` y `version`, salida estructurada `--format json` (`ViBaCompilerOutput`), flags `--define KEY=VALUE` y códigos de salida estandarizados (`0`, `1`, `2`, `3`, `10`).
+3. **Extensiones Modernas VBA7 / ViBa7 y FFI Win32/Win64:**
+   - Soporte completo para `LongPtr` (32 bits en `win32`, 64 bits en `win64`), `LongLong` (`^`), `Declare PtrSafe` (`ByVal` / `ByRef` UDTs y cadenas), preprocesador condicional (`#If Win64`, `#If Win32`, `#If VBA7`, `#If ViBa`, `#Const`) y callbacks nativos vía `AddressOf` (thunks automáticos `x86_stdcallcc` en Win32 y convención Microsoft x64 en Win64).
+4. **Cadena de Herramientas de Alto Rendimiento:**
+   - Preprocesador, Lexer, Parser AST, Analizador Semántico e IR propios escritos en **Rust**.
+   - Backend LLVM IR dual-arch (`clang` + `lld-link`) con runtime C limpio dual-arch.
 
 ---
 
 ## 🏗️ Arquitectura del Compilador
 
 ```text
-       Proyecto Clásico VB6 (.vbp, .bas, .cls, .frm)
+      Proyecto ViBa7 / VB6 (.vbp, .bas, .cls, .frm)
                             │
                             ▼
-           Project Loader & Encoding Detector
-              (ANSI / Windows-1252 / UTF-8)
+         Project Loader & Preprocesador Condicional
+          (#If Win64 / Win32 / VBA7 / ViBa / #Const)
                             │
                             ▼
               Lexer & Parser Recursivo (AST)
@@ -44,130 +43,103 @@ Compilador nativo, independiente, libre y de código abierto para Microsoft Visu
              Tabla de Símbolos Multi-Ámbito
                             │
                             ▼
-               VB6 Intermediate Representation
-                   (Bloques Básicos en IR)
+             ViBa7 Intermediate Representation
+            (Bloques Básicos, Layouts x32 / x64)
                             │
                             ▼
-                 Backend LLVM / Emitter x64
+            Backend LLVM Dual-Arch (x86 / x64)
+          (stdcall thunks en Win32, fastcall en Win64)
                             │
                             ▼
-                Generación COFF Object (.obj)
+              Generación COFF Object (.obj)
                             │
                             ▼
-              Linker PE32+ (Kernel32, User32, GDI32)
+         Linker PE32 / PE32+ (Kernel32, User32, GDI32)
                             │
                             ▼
-               Ejecutable Nativo x64 (.exe)
+           Ejecutable Nativo Win32 / Win64 (.exe)
 ```
 
 ---
 
-## 🚀 Estado Actual del Desarrollo
+## 🚀 Estado Actual del Desarrollo (Hitos 0 al 19 Completados)
 
-El compilador ha completado con éxito los **Hitos 0 al 16** con **100% de pruebas unitarias y de integración pasando sin regresiones**:
+El compilador ha completado con éxito los **Hitos 0 al 19** con **100% de pruebas unitarias y de integración pasando sin regresiones**:
 
-- :white_check_mark: **Frontend Completo**: Soporte total de sintaxis VB6, preservación de spans y diagnóstico preciso de errores sintácticos y semánticos.
-- :white_check_mark: **Sistema de Tipos x64**: Enteros (`Byte`, `Integer`, `Long`, `LongLong`), punto flotante (`Single`, `Double`), moneda (`Currency`), fechas (`Date`), cadenas (`String` BSTR) y variantes (`Variant` de 24 bytes alineados para 64 bits).
-- :white_check_mark: **Estructuras de Control**: `If...Then...ElseIf...Else`, `Select Case`, `For...Next` (pasos positivos/negativos), `Do...Loop` (`While`/`Until` al inicio y al final), `While...Wend`, `Exit Sub/Function/For/Do`.
-- :white_check_mark: **Arreglos Multidimensionales**: Arreglos estáticos y dinámicos (`ReDim`, `ReDim Preserve`), límites arbitrarios (`LBound` a `UBound`, índices negativos).
-- :white_check_mark: **Cadenas de Texto y Funciones Intrínsecas**: Operadores `&` y `+`, `Len`, `Left`, `Right`, `Mid`, `InStr`, `Trim`, `LTrim`, `RTrim`, `UCase`, `LCase`, `Space`, `String`, `Replace`, `Chr`, `Asc`, `Val`, `Str`.
-- :white_check_mark: **Tipos Variant y Coerción Dinámica**: Evaluación de expresiones polimórficas, inspección (`IsNumeric`, `IsEmpty`, `IsNull`) y funciones de conversión explícita (`CInt`, `CLng`, `CDbl`, `CStr`, `CBool`, `CByte`, `CCur`, `CDate`).
-- :white_check_mark: **UDTs y Enums**: Estructuras de datos (`Type...End Type`), cadenas de longitud fija (`String * N`), enumeraciones (`Enum...End Enum`), asignación por copia de estructuras y bloques `With...End With`.
-- :white_check_mark: **Clases y Modelo de Objetos (`.cls`)**: Instanciación (`New`, `Dim ... As New`), propiedades (`Property Get`, `Property Let`, `Property Set`), métodos de clase, operador `Me`, constructores/destructores de ciclo de vida (`Class_Initialize`, `Class_Terminate`), operadores de identidad (`Is Nothing`, `Is`) y conteo de referencias automático (*Reference Counting* con `retain`/`release`).
-- :white_check_mark: **Formularios y Controles Win32 (`.frm`)**:
-  - Desazucarado de archivos `.frm` a definiciones de Clases VB6 fuertemente tipadas.
-  - Instancia global por defecto del formulario (`Public Form1 As Form1`) bajo el modelo canónico `VB_PredeclaredId = True`.
-  - Controles intrínsecos implementados según especificación TypeLib IDL de `VB6.OLB`: `CommandButton`, `TextBox`, `Label`, `CheckBox`, `OptionButton`, `Frame`, `Timer` y `Form`.
-  - Subsistema de interfaz gráfica Win32 x64 con registro de ventana `VB6_Form_Class`, despacho de eventos (`Click`, `Change`, `Timer`, `Load`, `Unload`) y bombeo no bloqueante con `DoEvents`.
+- :white_check_mark: **Frontend Completo y Preprocesador Condicional**: Sintaxis VB6/ViBa7, `#If`/`#ElseIf`/`#Else`/`#End If`/`#Const`, constantes `Win64`/`Win32`/`VBA7`/`ViBa` y `--define`.
+- :white_check_mark: **Compilación Dual-Target (`win32` + `win64`) y Contrato `TOOLCHAIN_SPEC` v1.0**: Binario `vb7c.exe` con subcomandos `build`, `check`, `version`, salida `--format json` y emisión nativa **PE32** y **PE32+**.
+- :white_check_mark: **Sistema de Tipos Dual-Arch**: `Byte`, `Integer`, `Long`, `LongPtr` (32/64 bits), `LongLong` (`^`), `Single`, `Double`, `Currency`, `Date`, `String`, `Variant`, `Any`, `UDT`s (`Type`) con alineación por arquitectura, `Enum`s y `With...End With`.
+- :white_check_mark: **Estructuras de Control y Arreglos**: `If/ElseIf/Else`, `Select Case`, `For/Next`, `Do/Loop`, `While/Wend`, `Exit`, arreglos multidimensionales estáticos y dinámicos (`ReDim`, `ReDim Preserve`, `LBound`, `UBound`).
+- :white_check_mark: **Cadenas, Variantes y Clases (`.cls`)**: Funciones intrínsecas de cadenas y conversión (`CLngPtr`, `CLngLng`, `CInt`, `CLng`, `CDbl`, `CStr`, etc.), coerción dinámica de `Variant`, clases con `Property Get/Let/Set`, `New`, `Me`, `Class_Initialize`/`Class_Terminate` y conteo de referencias.
+- :white_check_mark: **Formularios y Controles Win32 (`.frm`)**: Desazucarado a clases, controles intrínsecos (`CommandButton`, `TextBox`, `Label`, `CheckBox`, `OptionButton`, `Frame`, `Timer`, `Form`), despacho de eventos Win32 y `DoEvents`.
+- :white_check_mark: **Win32/Win64 API (`Declare PtrSafe`) y `AddressOf`**: Resolución dinámica de APIs (`kernel32`, `user32`, etc.) con `ByVal`/`ByRef` y callbacks nativos (`EnumWindows`, subclasing) con thunks `x86_stdcallcc` automáticos en Win32.
+- :white_check_mark: **Manejo de Errores Estructurado y `VBA._ErrObject`**: `On Error GoTo`, `On Error Resume Next`, `On Error GoTo 0`, `Resume`, `Resume Next`, `Resume <label>`, objeto global `Err` (`Number`, `Source`, `Description`, `HelpFile`, `HelpContext`, `LastDllError`, `Raise`, `Clear`), captura de división por cero (Error 11) y propagación entre procedimientos.
 
 ---
 
-## 🗺️ Hoja de Ruta (Roadmap)
+## 🗺️ Hoja de Ruta (Resumen — Ver detalle en [`ROADMAP_VB7C.md`](ROADMAP_VB7C.md))
 
-### Hitos Completados :white_check_mark:
+### Track A — Proyectos Nuevos ViBa7-x86 (Win32 y Win64)
 
-| Hito | Nombre | Descripción | Estado |
-| :---: | :--- | :--- | :---: |
-| **0** | **Arquitectura y Gobernanza** | Especificación técnica, gobernanza clean-room, licencia GPLv3 y documentación. | **Completado** |
-| **1** | **Project Loader** | Carga y parseo de `.vbp`, `.bas`, `.cls`, `.frm`, `.frx`, `.ctl`, `.pag`. | **Completado** |
-| **2** | **Lexer y Parser AST** | Gramática completa de VB6, árbol sintáctico abstracto fuertemente tipado. | **Completado** |
-| **3** | **Modelo Semántico** | Tabla de símbolos multi-ámbito, validación de tipos, ámbitos de visibilidad. | **Completado** |
-| **4** | **Representación Intermedia (IR)** | Generación de bloques básicos, SSA-friendly, flujo de control estructurado. | **Completado** |
-| **5** | **Sistema de Tipos x64** | Tamaños y alineaciones x64, Variant de 24 bytes, enteros y punto flotante. | **Completado** |
-| **6** | **Backend LLVM x64** | Emisión de LLVM IR x64, invocación de toolchain y generación COFF `.obj`. | **Completado** |
-| **7 & 8** | **Linker PE32+ & Hola Mundo** | Enlazado nativo PE32+ de 64 bits y primer binario ejecutable x64 autónomo. | **Completado** |
-| **9** | **Variables y Asignaciones** | Variables locales, globales, estáticas (`Static`), inferencia y asignación. | **Completado** |
-| **10** | **Estructuras de Control** | `If/Then/Else`, `Select Case`, `For/Next`, `Do/Loop`, `While/Wend`, `Exit`. | **Completado** |
-| **11** | **Arreglos Multidimensionales** | Arreglos estáticos y dinámicos, `ReDim`, `ReDim Preserve`, `LBound`, `UBound`. | **Completado** |
-| **12** | **Cadenas y Funciones Intrínsecas** | Operadores de concatenación, manipulación de cadenas BSTR y funciones estándar. | **Completado** |
-| **13** | **Variantes y Coerción** | Evaluación polimórfica en tiempo de ejecución, funciones de inspección y cast. | **Completado** |
-| **14** | **UDTs, Enums y With** | Tipos de usuario (`Type`), enumeraciones (`Enum`), cadenas fijas y `With`. | **Completado** |
-| **15** | **Clases y Modelo de Objetos** | Clases (`.cls`), `Property Get/Let/Set`, `New`, ciclo de vida y ref counting. | **Completado** |
-| **16** | **Formularios y Controles Win32** | Formularios (`.frm`), controles intrínsecos, eventos Win32 y `DoEvents`. | **Completado** |
+| Hito | Nombre | Estado |
+| :---: | :--- | :---: |
+| **0 – 16** | **Base del Compilador (Frontend, IR, Tipos, Control, Arrays, Strings, Variant, UDT/Enum, Clases, Forms Win32)** | **Completado** |
+| **17** | **Renombrado a `vb7c`, Contrato `TOOLCHAIN_SPEC` v1.0 y Dual-Target (`win32` PE32 + `win64` PE32+)** | **Completado** |
+| **18** | **Extensiones VBA7/ViBa7 (`LongPtr`, `LongLong`, `#If/#Const`, `Declare PtrSafe`, `AddressOf` + Callbacks)** | **Completado** |
+| **19** | **Manejo de Errores Estructurado (`On Error`, `Resume`) y `VBA._ErrObject`** | **Completado** |
+| **20** | **`VBA.Collection`, `For Each`, Eventos (`Event`/`RaiseEvent`/`WithEvents`) y `UserControls` (`.ctl`)** | **Siguiente** |
+| **21** | **I/O de Archivos Clásico (`Open`, `Print #`, `Get #`, `Put #`) y Biblioteca Estándar ViBa7** | Pendiente |
+| **22** | **Modos `--mode console`, `--mode dll` / `ocx` y Símbolos `--debug` (`.pdb`)** | Pendiente |
+
+### Track B — Retrocompatibilidad VB6 SP6 (Paralelo al avance de ViBa7-x86)
+- **B1:** Emisión opcional de `VBHeader` (`VB5!`) y enlace a `msvbvm60.dll!ThunRTMain` en x32.
+- **B2:** Interoperabilidad COM/ActiveX (`IUnknown`/`IDispatch`, `CreateObject`, TypeLibs `.tlb`/`.olb`, `IConnectionPoint`).
+- **B3:** Paridad completa con `VB6.OLB` (98 tipos) y soporte OCX.
+- **B4:** Validación Golden Suite sobre proyectos empresariales reales (*Rockford Lhotka*).
 
 ---
 
-### Hitos Pendientes :hammer_and_wrench:
+## 💻 Uso de la Línea de Comandos (`vb7c`)
 
-| Hito | Nombre | Alcance y Entregables | Prioridad |
-| :---: | :--- | :--- | :---: |
-| **17** | **User Controls y Property Pages** | Soporte para controles de usuario (`.ctl`), páginas de propiedades (`.pag`), definición y disparo de eventos personalizados (`Event`, `RaiseEvent`) y persistencia de propiedades en tiempo de diseño. | **Inmediata (Siguiente)** |
-| **18** | **Interoperabilidad COM x64** | Implementación nativa de `IUnknown` e `IDispatch`, enlace tardío (*late binding* con `CreateObject`), enlace temprano (*early binding* con TypeLibs `.olb`/`.tlb`), paso de `SAFEARRAY` y variantes COM en 64 bits. | Alta |
-| **19** | **I/O de Archivos Clásico** | Declaraciones de entrada/salida clásicas de VB6: `Open`, `Close`, `Print #`, `Write #`, `Input #`, `Get #`, `Put #`, `Seek`, `LOF`, `EOF`, modos `Binary`, `Random` y secuencial. | Alta |
-| **20** | **Win32 API y PtrSafe en x64** | Declaraciones `Declare Sub/Function ... Lib ... Alias ... [PtrSafe]`, paso de parámetros por valor/referencia, punteros de función mediante `AddressOf` y soporte de callbacks Win64 nativos. | Alta |
-| **21** | **Puente ActiveX 32-bit (IPC Bridge)** | Puente fuera de proceso (*out-of-process COM/IPC bridge*) para permitir que aplicaciones x64 instancien y utilicen controles OCX / DLLs ActiveX de 32 bits heredadas sin recompilar. | Media |
-| **22** | **Bibliotecas ActiveX (DLL y EXE x64)** | Compilación de proyectos de tipo `ActiveX DLL` y `ActiveX EXE` a binarios nativos x64 con tablas de clases COM registrables en el Registro de Windows de 64 bits. | Media |
-| **23** | **Depuración y Optimizaciones** | Emisión de información de depuración compatible con PDB / DWARF para depuración paso a paso en Visual Studio / WinDbg / LLDB, y pases de optimización (`-O2`, `-O3`, LTO). | Media |
-| **24** | **Validación a Gran Escala (Golden Suite)** | Compilación y ejecución exitosa de aplicaciones comerciales VB6 históricas completas con verificación cruzada contra VB6 SP6. | Hito Final |
-
----
-
-## 💻 Uso de la Línea de Comandos (`vb6c`)
-
-### Compilación Básica
+### Protocolo ViBa7 `TOOLCHAIN_SPEC` v1.0
 
 ```powershell
-# Compilar un proyecto completo (.vbp) con formulario de inicio a x64
-vb6c Proyecto.vbp --target=x64
+# Compilar proyecto a Win32 (PE32) con diagnósticos JSON
+vb7c build -p Proyecto.vbp -t win32 -o bin/App32.exe -f json
 
-# Compilar un formulario individual (.frm)
-vb6c Form1.frm --output=App.exe
+# Compilar proyecto a Win64 (PE32+) con constantes condicionales
+vb7c build -p Proyecto.vbp -t win64 -o bin/App64.exe -d DEBUG=1 -f json
 
-# Compilar un módulo estándar (.bas)
-vb6c Module1.bas --output=Util.exe
+# Validar sintaxis y semántica sin generar binario (IDE background check)
+vb7c check -p Proyecto.vbp -t win64 -f json
 
-# Compilación optimizada para producción
-vb6c Proyecto.vbp --release --output=Bin/App.exe
+# Consultar versión y arquitecturas soportadas
+vb7c version --format json
 ```
 
-### Opciones de Diagnóstico
+### Invocación Directa
 
 ```powershell
-# Emitir la Representación Intermedia (VB6 IR) generada
-vb6c Proyecto.vbp --emit-ir
+# Compilar un archivo o proyecto directamente
+vb7c Form1.frm --target win64 --out App64.exe
+vb7c Module1.bas --target win32 --out App32.exe
 
-# Emitir el código LLVM IR x64 generado
-vb6c Proyecto.vbp --emit-llvm
-
-# Modo detallado con información de enlazado PE32+
-vb6c Proyecto.vbp --verbose
+# Inspeccionar IR y LLVM IR generados
+vb7c Module1.bas --target win64 --emit-ir --emit-llvm
 ```
 
 ---
 
 ## 🧪 Ejecución de Pruebas
 
-El repositorio cuenta con una suite completa de pruebas automatizadas que se ejecutan de manera headless:
-
 ```powershell
-# Ejecutar todas las pruebas del workspace
+# Ejecutar toda la suite del workspace (Hitos 0 al 19)
 cargo test --workspace
 
-# Ejecutar únicamente las pruebas del Hito 16 (Formularios y Controles)
-cargo test --test milestone_16_forms_controls_tests
-
-# Ejecutar pruebas de modelos de objetos (Hito 15)
-cargo test --test milestone_15_classes_tests
+# Ejecutar suites de los últimos hitos dual-arch (Win32 + Win64)
+cargo test --test milestone_17_dual_target_tests
+cargo test --test milestone_18_vba7_api_tests
+cargo test --test milestone_19_error_handling_tests
 ```
 
 ---

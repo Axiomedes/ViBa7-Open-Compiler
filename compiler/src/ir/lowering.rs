@@ -34,6 +34,7 @@ pub struct WithContext {
 }
 
 pub struct AstToIrLowering {
+    is_64bit: bool,
     temp_counter: usize,
     block_counter: usize,
     current_blocks: Vec<BasicBlock>,
@@ -41,6 +42,8 @@ pub struct AstToIrLowering {
     current_procedure_name: Option<String>,
     module_globals: HashMap<String, (String, VbType)>,
     globals_list: Vec<IrGlobal>,
+    externals_list: Vec<IrExternal>,
+    external_map: HashMap<String, IrExternal>,
     functions: HashMap<String, (String, VbType)>,
     local_vars: HashMap<String, (String, VbType)>,
     static_vars: HashMap<String, (String, VbType)>,
@@ -64,7 +67,12 @@ impl Default for AstToIrLowering {
 
 impl AstToIrLowering {
     pub fn new() -> Self {
+        Self::new_for_target(true)
+    }
+
+    pub fn new_for_target(is_64bit: bool) -> Self {
         Self {
+            is_64bit,
             temp_counter: 0,
             block_counter: 0,
             current_blocks: Vec::new(),
@@ -72,6 +80,8 @@ impl AstToIrLowering {
             current_procedure_name: None,
             module_globals: HashMap::new(),
             globals_list: Vec::new(),
+            externals_list: Vec::new(),
+            external_map: HashMap::new(),
             functions: HashMap::new(),
             local_vars: HashMap::new(),
             static_vars: HashMap::new(),
@@ -333,6 +343,8 @@ impl AstToIrLowering {
     pub fn lower_source_file(&mut self, file: &SourceFile, module_name: &str) -> IrModule {
         self.module_globals.clear();
         self.globals_list.clear();
+        self.externals_list.clear();
+        self.external_map.clear();
         self.functions.clear();
         self.udt_layouts.clear();
         self.enum_defs.clear();
@@ -373,7 +385,7 @@ impl AstToIrLowering {
                         }
                     }
                 }
-                let mut layout = crate::types::ClassLayout::compute(&c.name, &raw_fields, &self.udt_layouts, true);
+                let mut layout = crate::types::ClassLayout::compute(&c.name, &raw_fields, &self.udt_layouts, self.is_64bit);
                 for inner in &c.declarations {
                     match inner {
                         Declaration::Sub(s) => {
@@ -448,7 +460,7 @@ impl AstToIrLowering {
                         .iter()
                         .map(|m| (m.name.clone(), self.resolve_type_spec(&m.type_spec)))
                         .collect();
-                    let layout = crate::types::UdtLayout::compute_with_layouts(&t.name, &raw_members, &self.udt_layouts, true);
+                    let layout = crate::types::UdtLayout::compute_with_layouts(&t.name, &raw_members, &self.udt_layouts, self.is_64bit);
                     self.udt_layouts.insert(t.name.to_ascii_uppercase(), layout);
                 }
                 Declaration::Enum(e) => {
@@ -502,6 +514,56 @@ impl AstToIrLowering {
                         .unwrap_or(VbType::Variant);
                     let key = f.name.to_ascii_uppercase();
                     self.functions.insert(key, (f.name.clone(), ret_ty));
+                }
+                Declaration::Declare(d) => {
+                    let params: Vec<IrParam> = d
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let mut vb_type = p
+                                .param_type
+                                .as_ref()
+                                .map(|ts| self.resolve_type_spec(ts))
+                                .unwrap_or(VbType::Variant);
+                            if let Some(ref pt) = p.param_type {
+                                if !pt.array_dimensions.is_empty() {
+                                    vb_type = VbType::Array(Box::new(vb_type));
+                                }
+                            }
+                            IrParam {
+                                name: p.name.clone(),
+                                vb_type,
+                                is_by_val: p.is_by_val,
+                                is_optional: p.is_optional,
+                                is_param_array: p.is_param_array,
+                            }
+                        })
+                        .collect();
+                    let ret_ty = if d.is_sub {
+                        None
+                    } else {
+                        Some(
+                            d.return_type
+                                .as_ref()
+                                .map(|ts| self.resolve_type_spec(ts))
+                                .unwrap_or(VbType::Long),
+                        )
+                    };
+                    let alias = d.alias.clone().unwrap_or_else(|| d.name.clone());
+                    let ext = IrExternal {
+                        name: d.name.clone(),
+                        lib: d.lib.clone(),
+                        alias,
+                        params,
+                        return_type: ret_ty.clone(),
+                        is_ptr_safe: d.is_ptr_safe,
+                    };
+                    let key = d.name.to_ascii_uppercase();
+                    if let Some(r) = ret_ty {
+                        self.functions.insert(key.clone(), (d.name.clone(), r));
+                    }
+                    self.external_map.insert(key, ext.clone());
+                    self.externals_list.push(ext);
                 }
                 _ => {}
             }
@@ -561,6 +623,7 @@ impl AstToIrLowering {
         IrModule {
             name: module_name.to_string(),
             globals: self.globals_list.clone(),
+            externals: self.externals_list.clone(),
             functions,
             udt_layouts: self.udt_layouts.clone(),
             class_layouts: self.class_layouts.clone(),
@@ -1293,6 +1356,28 @@ impl AstToIrLowering {
             }
             Statement::Assignment { target, value, is_set, .. } => {
                 if let Expression::MemberAccess { object, member } = target {
+                    if let Expression::Variable(ref obj_name) = **object {
+                        if obj_name.eq_ignore_ascii_case("Err") {
+                            let val_op = self.lower_expression(value);
+                            let fn_name = match member.to_ascii_uppercase().as_str() {
+                                "NUMBER" => Some("vb6_err_set_number"),
+                                "SOURCE" => Some("vb6_err_set_source"),
+                                "DESCRIPTION" => Some("vb6_err_set_description"),
+                                "HELPFILE" => Some("vb6_err_set_help_file"),
+                                "HELPCONTEXT" => Some("vb6_err_set_help_context"),
+                                _ => None,
+                            };
+                            if let Some(f) = fn_name {
+                                self.emit(IrInstruction::Call {
+                                    dest: None,
+                                    name: f.to_string(),
+                                    args: vec![val_op],
+                                    return_type: None,
+                                });
+                            }
+                            return;
+                        }
+                    }
                     let obj_op = self.lower_expression(object);
                     let obj_ty = self.infer_operand_type(&obj_op);
                     if let VbType::Class(ref cls_name) = obj_ty {
@@ -2269,6 +2354,55 @@ impl AstToIrLowering {
             Statement::Call {
                 name, arguments, ..
             } => {
+                if name.eq_ignore_ascii_case("Err.Clear") {
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_err_clear".to_string(),
+                        args: vec![],
+                        return_type: None,
+                    });
+                    return;
+                }
+                if name.eq_ignore_ascii_case("Err.Raise") {
+                    let num_op = arguments
+                        .get(0)
+                        .map(|a| self.lower_expression(a))
+                        .unwrap_or(Operand::Constant(IrConstant::Int(5, VbType::Long)));
+                    let src_op = arguments
+                        .get(1)
+                        .map(|a| self.lower_expression(a))
+                        .unwrap_or(Operand::Constant(IrConstant::String(String::new())));
+                    let desc_op = arguments
+                        .get(2)
+                        .map(|a| self.lower_expression(a))
+                        .unwrap_or(Operand::Constant(IrConstant::String(String::new())));
+                    let hf_op = arguments
+                        .get(3)
+                        .map(|a| self.lower_expression(a))
+                        .unwrap_or(Operand::Constant(IrConstant::String(String::new())));
+                    let hc_op = arguments
+                        .get(4)
+                        .map(|a| self.lower_expression(a))
+                        .unwrap_or(Operand::Constant(IrConstant::Int(0, VbType::Long)));
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_err_raise".to_string(),
+                        args: vec![num_op, src_op, desc_op, hf_op, hc_op],
+                        return_type: None,
+                    });
+                    return;
+                }
+                if let Some(ext) = self.external_map.get(&name.to_ascii_uppercase()).cloned() {
+                    let args_ops = self.lower_external_args(&ext, arguments);
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: ext.name,
+                        args: args_ops,
+                        return_type: ext.return_type,
+                    });
+                    return;
+                }
+
                 let mut args_ops: Vec<Operand> = arguments
                     .iter()
                     .map(|arg| self.lower_expression(arg))
@@ -2471,6 +2605,7 @@ impl AstToIrLowering {
         match expr {
             Expression::Literal(lit) => match lit {
                 Literal::Integer(i) => Operand::Constant(IrConstant::Int(*i as i64, VbType::Long)),
+                Literal::LongLong(i) => Operand::Constant(IrConstant::Int(*i, VbType::LongLong)),
                 Literal::Double(d) => Operand::Constant(IrConstant::Float(*d)),
                 Literal::String(s) => Operand::Constant(IrConstant::String(s.clone())),
                 Literal::Boolean(b) => Operand::Constant(IrConstant::Bool(*b)),
@@ -3305,6 +3440,10 @@ impl AstToIrLowering {
                         Some(VbType::Integer)
                     } else if name.eq_ignore_ascii_case("CLng") {
                         Some(VbType::Long)
+                    } else if name.eq_ignore_ascii_case("CLngPtr") {
+                        Some(VbType::LongPtr)
+                    } else if name.eq_ignore_ascii_case("CLngLng") {
+                        Some(VbType::LongLong)
                     } else if name.eq_ignore_ascii_case("CSng") {
                         Some(VbType::Single)
                     } else if name.eq_ignore_ascii_case("CDbl") {
@@ -3443,6 +3582,19 @@ impl AstToIrLowering {
                     }
 
                     let key = name.to_ascii_uppercase();
+                    if let Some(ext) = self.external_map.get(&key).cloned() {
+                        let args_ops = self.lower_external_args(&ext, indices);
+                        let ret_ty = ext.return_type.clone().unwrap_or(VbType::Long);
+                        let dest = self.next_temp();
+                        self.temp_types.insert(dest, ret_ty.clone());
+                        self.emit(IrInstruction::Call {
+                            dest: Some(dest),
+                            name: ext.name,
+                            args: args_ops,
+                            return_type: Some(ret_ty),
+                        });
+                        return Operand::Temp(dest);
+                    }
                     if let Some((func_real_name, ret_ty)) = self.functions.get(&key).cloned() {
                         let args_ops: Vec<Operand> = indices.iter().map(|arg| self.lower_expression(arg)).collect();
                         let dest = self.next_temp();
@@ -3497,6 +3649,26 @@ impl AstToIrLowering {
             }
             Expression::MemberAccess { object, member } => {
                 if let Expression::Variable(enum_name) = object.as_ref() {
+                    if enum_name.eq_ignore_ascii_case("Err") {
+                        let (fn_name, ret_ty) = match member.to_ascii_uppercase().as_str() {
+                            "NUMBER" => ("vb6_err_get_number", VbType::Long),
+                            "SOURCE" => ("vb6_err_get_source", VbType::String),
+                            "DESCRIPTION" => ("vb6_err_get_description", VbType::String),
+                            "HELPFILE" => ("vb6_err_get_help_file", VbType::String),
+                            "HELPCONTEXT" => ("vb6_err_get_help_context", VbType::Long),
+                            "LASTDLLERROR" => ("vb6_err_get_last_dll_error", VbType::Long),
+                            _ => ("vb6_err_get_number", VbType::Long),
+                        };
+                        let dest = self.next_temp();
+                        self.temp_types.insert(dest, ret_ty.clone());
+                        self.emit(IrInstruction::Call {
+                            dest: Some(dest),
+                            name: fn_name.to_string(),
+                            args: vec![],
+                            return_type: Some(ret_ty),
+                        });
+                        return Operand::Temp(dest);
+                    }
                     let key = enum_name.to_ascii_uppercase();
                     if let Some(enum_def) = self.enum_defs.get(&key) {
                         if let Some(m) = enum_def.members.iter().find(|m| m.name.eq_ignore_ascii_case(member)) {
@@ -3705,6 +3877,37 @@ impl AstToIrLowering {
                 });
                 Operand::Temp(temp)
             }
+            Expression::AddressOf(proc_name) => {
+                let dest = self.next_temp();
+                self.temp_types.insert(dest, VbType::LongPtr);
+                self.emit(IrInstruction::AddressOf {
+                    dest,
+                    func_name: proc_name.clone(),
+                });
+                Operand::Temp(dest)
+            }
         }
+    }
+
+    fn lower_external_args(&mut self, ext: &IrExternal, args: &[Expression]) -> Vec<Operand> {
+        args.iter()
+            .enumerate()
+            .map(|(idx, arg)| {
+                let is_by_ref = ext
+                    .params
+                    .get(idx)
+                    .map(|p| !p.is_by_val)
+                    .unwrap_or(false);
+                if is_by_ref {
+                    if let Expression::Variable(vname) = arg {
+                        let (op, _) = self.resolve_variable(vname);
+                        if matches!(op, Operand::Local(_) | Operand::Global(_)) {
+                            return op;
+                        }
+                    }
+                }
+                self.lower_expression(arg)
+            })
+            .collect()
     }
 }

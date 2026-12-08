@@ -116,6 +116,11 @@ impl Parser {
             TokenKind::Sub | TokenKind::Function | TokenKind::Property => {
                 self.parse_declaration_with_visibility(Visibility::Default)
             }
+            TokenKind::Declare => {
+                self.advance();
+                let decl = self.parse_declare_declaration(Visibility::Public, token.span)?;
+                Ok(Some(Declaration::Declare(decl)))
+            }
             TokenKind::Type => {
                 self.advance();
                 let udt = self.parse_type_declaration(Visibility::Default, token.span)?;
@@ -174,6 +179,11 @@ impl Parser {
                 self.advance();
                 let prop = self.parse_prop_declaration(vis, next_token.span)?;
                 Ok(Some(Declaration::Property(prop)))
+            }
+            TokenKind::Declare => {
+                self.advance();
+                let decl = self.parse_declare_declaration(vis, next_token.span)?;
+                Ok(Some(Declaration::Declare(decl)))
             }
             TokenKind::Type => {
                 self.advance();
@@ -289,6 +299,89 @@ impl Parser {
             params,
             return_type,
             body,
+            span: Span::new(
+                start_span.start_line,
+                start_span.start_col,
+                end_span.end_line,
+                end_span.end_col,
+            ),
+        })
+    }
+
+    fn parse_declare_declaration(
+        &mut self,
+        visibility: Visibility,
+        start_span: Span,
+    ) -> Result<DeclareDeclaration, ParserError> {
+        let is_ptr_safe = self.match_token(&TokenKind::PtrSafe);
+
+        let is_sub = if self.match_token(&TokenKind::Sub) {
+            true
+        } else if self.match_token(&TokenKind::Function) {
+            false
+        } else {
+            let tok = self.peek().clone();
+            return Err(ParserError::UnexpectedToken(
+                tok.kind,
+                tok.span.start_line,
+                tok.span.start_col,
+                "'Sub' or 'Function' in Declare statement",
+            ));
+        };
+
+        let name = self.expect_identifier("Declare procedure name")?;
+        self.expect(&TokenKind::Lib, "'Lib' keyword in Declare statement")?;
+
+        let lib_tok = self.peek().clone();
+        let lib = if let TokenKind::StringLiteral(s) = lib_tok.kind {
+            self.advance();
+            s
+        } else {
+            return Err(ParserError::UnexpectedToken(
+                lib_tok.kind,
+                lib_tok.span.start_line,
+                lib_tok.span.start_col,
+                "DLL library string literal after 'Lib'",
+            ));
+        };
+
+        let alias = if self.match_token(&TokenKind::Alias) {
+            let alias_tok = self.peek().clone();
+            if let TokenKind::StringLiteral(s) = alias_tok.kind {
+                self.advance();
+                Some(s)
+            } else {
+                return Err(ParserError::UnexpectedToken(
+                    alias_tok.kind,
+                    alias_tok.span.start_line,
+                    alias_tok.span.start_col,
+                    "symbol alias string literal after 'Alias'",
+                ));
+            }
+        } else {
+            None
+        };
+
+        let params = self.parse_parameter_list()?;
+
+        let return_type = if !is_sub && self.match_token(&TokenKind::As) {
+            Some(self.parse_type_spec()?)
+        } else {
+            None
+        };
+
+        let end_span = self.peek().span;
+        self.expect_statement_terminator("Declare statement")?;
+
+        Ok(DeclareDeclaration {
+            visibility,
+            is_ptr_safe,
+            is_sub,
+            name,
+            lib,
+            alias,
+            params,
+            return_type,
             span: Span::new(
                 start_span.start_line,
                 start_span.start_col,
@@ -1676,6 +1769,10 @@ impl Parser {
                 self.advance();
                 Ok(Expression::Literal(Literal::Integer(i)))
             }
+            TokenKind::LongLongLiteral(i) => {
+                self.advance();
+                Ok(Expression::Literal(Literal::LongLong(i)))
+            }
             TokenKind::DoubleLiteral(d) => {
                 self.advance();
                 Ok(Expression::Literal(Literal::Double(d)))
@@ -1719,6 +1816,11 @@ impl Parser {
                 self.advance();
                 Ok(Expression::Me)
             }
+            TokenKind::AddressOf => {
+                self.advance();
+                let proc_name = self.expect_identifier("procedure name after 'AddressOf'")?;
+                Ok(Expression::AddressOf(proc_name))
+            }
             TokenKind::Identifier(id) => {
                 self.advance();
                 Ok(Expression::Variable(id))
@@ -1743,16 +1845,29 @@ impl Parser {
 
     fn expect_identifier(&mut self, context: &'static str) -> Result<String, ParserError> {
         let token = self.peek().clone();
-        if let TokenKind::Identifier(id) = token.kind {
-            self.advance();
-            Ok(id)
-        } else {
-            Err(ParserError::UnexpectedToken(
+        match token.kind {
+            TokenKind::Identifier(id) => {
+                self.advance();
+                Ok(id)
+            }
+            TokenKind::Lib => {
+                self.advance();
+                Ok("Lib".to_string())
+            }
+            TokenKind::Alias => {
+                self.advance();
+                Ok("Alias".to_string())
+            }
+            TokenKind::PtrSafe => {
+                self.advance();
+                Ok("PtrSafe".to_string())
+            }
+            _ => Err(ParserError::UnexpectedToken(
                 token.kind,
                 token.span.start_line,
                 token.span.start_col,
                 context,
-            ))
+            )),
         }
     }
 

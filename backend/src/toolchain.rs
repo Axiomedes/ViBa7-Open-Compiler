@@ -56,10 +56,20 @@ impl Toolchain {
         &self.clang_path
     }
 
-    /// Compile textual LLVM IR to a native Windows x64 COFF object file (.obj).
+    /// Compile textual LLVM IR to a native Windows COFF object file (.obj) for x64.
     pub fn compile_llvm_ir_to_obj(
         &self,
         llvm_ir: &str,
+        output_obj: &Path,
+    ) -> Result<(), ToolchainError> {
+        self.compile_llvm_ir_to_obj_for_target(llvm_ir, "x86_64-pc-windows-msvc", output_obj)
+    }
+
+    /// Compile textual LLVM IR to a native Windows COFF object file (.obj) for the specified target triple.
+    pub fn compile_llvm_ir_to_obj_for_target(
+        &self,
+        llvm_ir: &str,
+        target_triple: &str,
         output_obj: &Path,
     ) -> Result<(), ToolchainError> {
         let count = TOOLCHAIN_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -68,12 +78,12 @@ impl Toolchain {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let temp_dir = std::env::temp_dir();
-        let temp_ll = temp_dir.join(format!("vb6_tmp_{}_{}_{}.ll", std::process::id(), time, count));
+        let temp_ll = temp_dir.join(format!("vb7_tmp_{}_{}_{}.ll", std::process::id(), time, count));
         std::fs::write(&temp_ll, llvm_ir)?;
 
         let output = Command::new(&self.clang_path)
             .arg("-target")
-            .arg("x86_64-pc-windows-msvc")
+            .arg(target_triple)
             .arg("-Wno-override-module")
             .arg("-c")
             .arg(&temp_ll)

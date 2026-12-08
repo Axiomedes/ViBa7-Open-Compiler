@@ -22,6 +22,7 @@ pub trait ASTVisitor {
             Declaration::Enum(e) => self.visit_enum_decl(e),
             Declaration::Class(c) => self.visit_class_decl(c),
             Declaration::Event(ev) => self.visit_event_decl(ev),
+            Declaration::Declare(d) => self.visit_declare_decl(d),
             Declaration::Comment(_) => {}
         }
     }
@@ -54,6 +55,7 @@ pub trait ASTVisitor {
     fn visit_type_decl(&mut self, _ty: &TypeDeclaration) {}
     fn visit_enum_decl(&mut self, _en: &EnumDeclaration) {}
     fn visit_event_decl(&mut self, _ev: &EventDeclaration) {}
+    fn visit_declare_decl(&mut self, _decl: &DeclareDeclaration) {}
 
     fn visit_statement(&mut self, stmt: &Statement) {
         match stmt {

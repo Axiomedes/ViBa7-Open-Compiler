@@ -17,6 +17,21 @@ impl IrPrinter {
             out.push('\n');
         }
 
+        for ext in &module.externals {
+            let ret = ext
+                .return_type
+                .as_ref()
+                .map(|r| format!(" -> {:?}", r))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "extern {} lib \"{}\" alias \"{}\"{}\n",
+                ext.name, ext.lib, ext.alias, ret
+            ));
+        }
+        if !module.externals.is_empty() {
+            out.push('\n');
+        }
+
         for func in &module.functions {
             out.push_str(&Self::print_function(func));
             out.push('\n');
@@ -247,6 +262,9 @@ impl IrPrinter {
             }
             IrInstruction::Release { object } => {
                 format!("RELEASE {}", Self::print_operand(object))
+            }
+            IrInstruction::AddressOf { dest, func_name } => {
+                format!("%{} = ADDRESS_OF \"{}\"", dest, func_name)
             }
         }
     }

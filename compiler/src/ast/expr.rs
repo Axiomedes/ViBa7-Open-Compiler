@@ -26,6 +26,7 @@ pub enum Expression {
     },
     New(String),
     Me,
+    AddressOf(String),
     Paren(Box<Expression>),
 }
 
@@ -33,6 +34,7 @@ pub enum Expression {
 pub enum Literal {
     String(String),
     Integer(i32),
+    LongLong(i64),
     Double(f64),
     Boolean(bool),
     Date(String),

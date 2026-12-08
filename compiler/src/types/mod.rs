@@ -30,6 +30,7 @@ pub enum VbType {
     Array(Box<VbType>),
     UserDefined(String),
     Enum(String),
+    Any,
     Unknown,
 }
 
@@ -50,6 +51,7 @@ impl VbType {
             "STRING" => VbType::String,
             "VARIANT" => VbType::Variant,
             "OBJECT" => VbType::Object,
+            "ANY" => VbType::Any,
             other => VbType::UserDefined(other.to_string()),
         }
     }
@@ -72,6 +74,7 @@ impl VbType {
             VbType::Variant => if is_64bit { 24 } else { 16 },
             VbType::Object | VbType::Class(_) => if is_64bit { 8 } else { 4 }, // Interface pointer
             VbType::Array(_) => if is_64bit { 8 } else { 4 }, // SAFEARRAY pointer
+            VbType::Any => if is_64bit { 8 } else { 4 },      // Untyped pointer in Declare
             VbType::Enum(_) => 4,
             VbType::UserDefined(_) => 0, // Computed dynamically via UdtLayout
             VbType::Unknown => 0,
@@ -96,6 +99,7 @@ impl VbType {
             VbType::Variant => 8,
             VbType::Object | VbType::Class(_) => if is_64bit { 8 } else { 4 },
             VbType::Array(_) => if is_64bit { 8 } else { 4 },
+            VbType::Any => if is_64bit { 8 } else { 4 },
             VbType::Enum(_) => 4,
             VbType::UserDefined(_) => 1,
             VbType::Unknown => 1,
@@ -157,6 +161,7 @@ impl VbType {
             VbType::Byte => Some((0, 255)),
             VbType::Integer => Some((-32768, 32767)),
             VbType::Long => Some((-2147483648, 2147483647)),
+            VbType::LongPtr => Some((i64::MIN, i64::MAX)),
             VbType::LongLong => Some((i64::MIN, i64::MAX)),
             VbType::Enum(_) => Some((-2147483648, 2147483647)),
             _ => None,

@@ -1,4 +1,4 @@
-//! PE32+ (Portable Executable 64-bit) header validation and inspection.
+//! PE32 (32-bit) and PE32+ (64-bit) Portable Executable header validation and inspection.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -13,9 +13,9 @@ pub enum PeError {
     InvalidDosSignature(u16),
     #[error("Invalid PE signature: expected 0x00004550 ('PE\\0\\0'), found 0x{0:08X}")]
     InvalidPeSignature(u32),
-    #[error("Invalid Machine type: expected 0x8664 (IMAGE_FILE_MACHINE_AMD64), found 0x{0:04X}")]
+    #[error("Invalid Machine type: expected 0x8664 (AMD64) or 0x014C (I386), found 0x{0:04X}")]
     InvalidMachine(u16),
-    #[error("Invalid Optional Header magic: expected 0x020B (PE32+ / 64-bit), found 0x{0:04X}")]
+    #[error("Invalid Optional Header magic: expected 0x020B (PE32+) or 0x010B (PE32), found 0x{0:04X}")]
     InvalidMagic(u16),
 }
 
@@ -30,7 +30,7 @@ pub struct PeInfo {
 }
 
 impl PeInfo {
-    /// Inspect and validate that a binary file is a valid PE32+ (Windows x64) executable.
+    /// Inspect and validate that a binary file is a valid PE32 (x86) or PE32+ (x64) executable.
     pub fn inspect<P: AsRef<Path>>(path: P) -> Result<Self, PeError> {
         let mut file = File::open(path)?;
 
@@ -64,23 +64,23 @@ impl PeInfo {
         let mut coff_header = [0u8; 20];
         file.read_exact(&mut coff_header)?;
         let machine = u16::from_le_bytes([coff_header[0], coff_header[1]]);
-        if machine != 0x8664 {
+        if machine != 0x8664 && machine != 0x014C {
             return Err(PeError::InvalidMachine(machine));
         }
         let section_count = u16::from_le_bytes([coff_header[2], coff_header[3]]);
 
-        // 3. Read Optional Header (PE32+)
+        // 3. Read Optional Header (PE32 or PE32+)
         let mut opt_magic_buf = [0u8; 2];
         file.read_exact(&mut opt_magic_buf)?;
         let magic = u16::from_le_bytes(opt_magic_buf);
-        if magic != 0x020B {
+        if magic != 0x020B && magic != 0x010B {
             return Err(PeError::InvalidMagic(magic));
         }
 
-        // Read up through Subsystem in PE32+ optional header
+        // Read up through Subsystem in optional header
         // Offset 16 in Optional Header is AddressOfEntryPoint
-        // Offset 24 in Optional Header is ImageBase (u64)
-        // Offset 68 in Optional Header is Subsystem (u16)
+        // Offset 24 in PE32+ is ImageBase (u64); in PE32 offset 28 is ImageBase (u32)
+        // Offset 68 in Optional Header is Subsystem (u16) in both PE32 and PE32+
         let mut opt_rest = [0u8; 70];
         file.read_exact(&mut opt_rest)?;
 
@@ -91,16 +91,25 @@ impl PeInfo {
             opt_rest[17],
         ]);
 
-        let image_base = u64::from_le_bytes([
-            opt_rest[22],
-            opt_rest[23],
-            opt_rest[24],
-            opt_rest[25],
-            opt_rest[26],
-            opt_rest[27],
-            opt_rest[28],
-            opt_rest[29],
-        ]);
+        let image_base = if magic == 0x020B {
+            u64::from_le_bytes([
+                opt_rest[22],
+                opt_rest[23],
+                opt_rest[24],
+                opt_rest[25],
+                opt_rest[26],
+                opt_rest[27],
+                opt_rest[28],
+                opt_rest[29],
+            ])
+        } else {
+            u32::from_le_bytes([
+                opt_rest[26],
+                opt_rest[27],
+                opt_rest[28],
+                opt_rest[29],
+            ]) as u64
+        };
 
         let subsystem = u16::from_le_bytes([opt_rest[66], opt_rest[67]]);
 

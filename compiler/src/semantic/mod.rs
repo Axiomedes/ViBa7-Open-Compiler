@@ -485,6 +485,37 @@ impl SemanticAnalyzer {
                 };
                 let _ = self.symbol_table.define(sym);
             }
+            Declaration::Declare(d) => {
+                let params = self.validate_and_convert_parameters(&d.params, d.span);
+                let ret_ty = if d.is_sub {
+                    None
+                } else {
+                    Some(
+                        d.return_type
+                            .as_ref()
+                            .map(|t| self.resolve_type_spec(t))
+                            .unwrap_or(VbType::Long),
+                    )
+                };
+                let sym = Symbol {
+                    name: d.name.clone(),
+                    kind: SymbolKind::Procedure {
+                        kind: if d.is_sub { ProcKind::Sub } else { ProcKind::Function },
+                        params,
+                        return_type: ret_ty.clone(),
+                    },
+                    vb_type: ret_ty.unwrap_or(VbType::Unknown),
+                    visibility: d.visibility,
+                    span: d.span,
+                };
+                if let Err(orig) = self.symbol_table.define(sym) {
+                    self.errors.push(SemanticError::DuplicateSymbol {
+                        name: d.name.clone(),
+                        original_span: orig.span,
+                        duplicate_span: d.span,
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -887,6 +918,12 @@ impl SemanticAnalyzer {
                 span,
                 ..
             } => {
+                if name.eq_ignore_ascii_case("Err.Clear") || name.eq_ignore_ascii_case("Err.Raise") {
+                    for arg in arguments {
+                        let _ = self.infer_expression_type(arg);
+                    }
+                    return;
+                }
                 let proc_params = if let Some(sym) = self.symbol_table.lookup(name) {
                     if let SymbolKind::Procedure { params, .. } = &sym.kind {
                         Some(params.clone())
@@ -993,6 +1030,7 @@ impl SemanticAnalyzer {
                 if let Expression::Variable(_) = arg {
                     if arg_ty != param.vb_type
                         && param.vb_type != VbType::Variant
+                        && param.vb_type != VbType::Any
                         && arg_ty != VbType::Variant
                     {
                         self.errors.push(SemanticError::ByRefTypeMismatch {
@@ -1011,6 +1049,7 @@ impl SemanticAnalyzer {
         match expr {
             Expression::Literal(lit) => match lit {
                 Literal::Integer(_) => VbType::Integer,
+                Literal::LongLong(_) => VbType::LongLong,
                 Literal::Double(_) => VbType::Double,
                 Literal::String(_) => VbType::String,
                 Literal::Boolean(_) => VbType::Boolean,
@@ -1019,7 +1058,9 @@ impl SemanticAnalyzer {
                 Literal::Nothing => VbType::Object,
             },
             Expression::Variable(name) => {
-                if let Some(sym) = self.symbol_table.lookup(name) {
+                if name.eq_ignore_ascii_case("Err") {
+                    VbType::Object
+                } else if let Some(sym) = self.symbol_table.lookup(name) {
                     sym.vb_type.clone()
                 } else if self.option_explicit {
                     self.errors.push(SemanticError::UndeclaredIdentifier {
@@ -1124,6 +1165,18 @@ impl SemanticAnalyzer {
                             let _ = self.infer_expression_type(idx);
                         }
                         return VbType::Long;
+                    }
+                    if name.eq_ignore_ascii_case("CLngPtr") {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::LongPtr;
+                    }
+                    if name.eq_ignore_ascii_case("CLngLng") {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::LongLong;
                     }
                     if name.eq_ignore_ascii_case("CSng") {
                         for idx in indices {
@@ -1250,7 +1303,25 @@ impl SemanticAnalyzer {
                     VbType::Object
                 }
             }
+            Expression::AddressOf(proc_name) => {
+                if self.symbol_table.lookup(proc_name).is_none() && self.option_explicit {
+                    self.errors.push(SemanticError::UndeclaredIdentifier {
+                        name: proc_name.clone(),
+                        span: Span::default(),
+                    });
+                }
+                VbType::LongPtr
+            }
             Expression::MemberAccess { object, member } => {
+                if let Expression::Variable(ref obj_name) = **object {
+                    if obj_name.eq_ignore_ascii_case("Err") {
+                        return match member.to_ascii_uppercase().as_str() {
+                            "NUMBER" | "HELPCONTEXT" | "LASTDLLERROR" => VbType::Long,
+                            "SOURCE" | "DESCRIPTION" | "HELPFILE" => VbType::String,
+                            _ => VbType::Variant,
+                        };
+                    }
+                }
                 let obj_ty = self.infer_expression_type(object);
                 if let VbType::UserDefined(ref udt_name) = obj_ty {
                     if let Some(layout) = self.udt_layouts.get(&udt_name.to_ascii_uppercase()) {

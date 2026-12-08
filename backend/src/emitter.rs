@@ -5,9 +5,19 @@ use std::collections::{HashMap, HashSet};
 use vb6_compiler::ir::model::*;
 use vb6_compiler::types::{ClassLayout, UdtLayout, VbType};
 
+struct ErrorEmitCtx {
+    enabled: bool,
+    label_map: HashMap<String, String>,
+    handler_ids: HashMap<String, i32>,
+    handler_labels: Vec<(i32, String)>,
+    resume_conts: Vec<(i32, String)>,
+    fallible_temp_slots: HashMap<usize, String>,
+}
+
 pub struct LlvmEmitter {
     target_triple: String,
     data_layout: String,
+    is_64bit: bool,
 }
 
 impl Default for LlvmEmitter {
@@ -18,10 +28,31 @@ impl Default for LlvmEmitter {
 
 impl LlvmEmitter {
     pub fn new(target_triple: &str) -> Self {
+        let is_64bit = !target_triple.starts_with("i686") && !target_triple.starts_with("i386");
+        let data_layout = if is_64bit {
+            "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+        } else {
+            "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32-a:0:32-S32"
+        };
         Self {
             target_triple: target_triple.to_string(),
-            data_layout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
-                .to_string(),
+            data_layout: data_layout.to_string(),
+            is_64bit,
+        }
+    }
+
+    /// Map a VB6 type to its corresponding LLVM IR type string for this target.
+    pub fn llvm_type_for_target(&self, vb_type: &VbType) -> &'static str {
+        match vb_type {
+            VbType::LongPtr => {
+                if self.is_64bit {
+                    "i64"
+                } else {
+                    "i32"
+                }
+            }
+            VbType::Any => "ptr",
+            other => Self::llvm_type(other),
         }
     }
 
@@ -34,7 +65,7 @@ impl LlvmEmitter {
             VbType::LongPtr | VbType::LongLong | VbType::Currency => "i64",
             VbType::Single => "float",
             VbType::Double | VbType::Date => "double",
-            VbType::String | VbType::Object | VbType::Class(_) | VbType::Array(_) => "ptr",
+            VbType::String | VbType::Object | VbType::Class(_) | VbType::Array(_) | VbType::Any => "ptr",
             VbType::FixedString(_) => "ptr",
             VbType::Variant => "[24 x i8]",
             VbType::UserDefined(_) => "ptr",
@@ -48,7 +79,7 @@ impl LlvmEmitter {
             VbType::Byte | VbType::Integer | VbType::Boolean | VbType::Long | VbType::Enum(_) => "0",
             VbType::LongPtr | VbType::LongLong | VbType::Currency => "0",
             VbType::Single | VbType::Double | VbType::Date => "0.0",
-            VbType::String | VbType::Object | VbType::Class(_) | VbType::Array(_) | VbType::FixedString(_) => "null",
+            VbType::String | VbType::Object | VbType::Class(_) | VbType::Array(_) | VbType::FixedString(_) | VbType::Any => "null",
             VbType::Variant => "zeroinitializer",
             VbType::UserDefined(_) => "null",
             VbType::Unknown => "0",
@@ -60,6 +91,22 @@ impl LlvmEmitter {
         match name {
             "vb6_init" => Some(("void", &[])),
             "vb6_shutdown" => Some(("void", &[])),
+            "vb6_load_api" => Some(("ptr", &["ptr", "ptr"])),
+            "vb6_err_clear" => Some(("void", &[])),
+            "vb6_err_raise" => Some(("void", &["i32", "ptr", "ptr", "ptr", "i32"])),
+            "vb6_err_get_number" => Some(("i32", &[])),
+            "vb6_err_set_number" => Some(("void", &["i32"])),
+            "vb6_err_get_source" => Some(("ptr", &[])),
+            "vb6_err_set_source" => Some(("void", &["ptr"])),
+            "vb6_err_get_description" => Some(("ptr", &[])),
+            "vb6_err_set_description" => Some(("void", &["ptr"])),
+            "vb6_err_get_help_file" => Some(("ptr", &[])),
+            "vb6_err_set_help_file" => Some(("void", &["ptr"])),
+            "vb6_err_get_help_context" => Some(("i32", &[])),
+            "vb6_err_set_help_context" => Some(("void", &["i32"])),
+            "vb6_err_get_last_dll_error" => Some(("i32", &[])),
+            "vb6_err_has_error" => Some(("i32", &[])),
+            "vb6_err_unhandled" => Some(("void", &[])),
             "vb6_msgbox" => Some(("i32", &["ptr", "ptr", "i32"])),
             "vb6_debug_print" => Some(("void", &["ptr"])),
             "vb6_debug_print_i8" => Some(("void", &["i8"])),
@@ -190,6 +237,22 @@ impl LlvmEmitter {
         out.push_str("; Runtime externals\n");
         out.push_str("declare void @vb6_init()\n");
         out.push_str("declare void @vb6_shutdown()\n");
+        out.push_str("declare ptr @vb6_load_api(ptr, ptr)\n");
+        out.push_str("declare void @vb6_err_clear()\n");
+        out.push_str("declare void @vb6_err_raise(i32, ptr, ptr, ptr, i32)\n");
+        out.push_str("declare i32 @vb6_err_get_number()\n");
+        out.push_str("declare void @vb6_err_set_number(i32)\n");
+        out.push_str("declare ptr @vb6_err_get_source()\n");
+        out.push_str("declare void @vb6_err_set_source(ptr)\n");
+        out.push_str("declare ptr @vb6_err_get_description()\n");
+        out.push_str("declare void @vb6_err_set_description(ptr)\n");
+        out.push_str("declare ptr @vb6_err_get_help_file()\n");
+        out.push_str("declare void @vb6_err_set_help_file(ptr)\n");
+        out.push_str("declare i32 @vb6_err_get_help_context()\n");
+        out.push_str("declare void @vb6_err_set_help_context(i32)\n");
+        out.push_str("declare i32 @vb6_err_get_last_dll_error()\n");
+        out.push_str("declare i32 @vb6_err_has_error()\n");
+        out.push_str("declare void @vb6_err_unhandled()\n");
         out.push_str("declare i32 @vb6_msgbox(ptr, ptr, i32)\n");
         out.push_str("declare void @vb6_debug_print(ptr)\n");
         out.push_str("declare void @vb6_debug_print_i8(i8)\n");
@@ -314,7 +377,7 @@ impl LlvmEmitter {
                     ("[8 x i8]".to_string(), "zeroinitializer".to_string(), 8)
                 }
             } else {
-                (Self::llvm_type(&glob.vb_type).to_string(), Self::llvm_default_val(&glob.vb_type).to_string(), glob.vb_type.alignment(true).max(1))
+                (self.llvm_type_for_target(&glob.vb_type).to_string(), Self::llvm_default_val(&glob.vb_type).to_string(), glob.vb_type.alignment(self.is_64bit).max(1))
             };
             let linkage = if glob.is_public { "global" } else { "internal global" };
             out.push_str(&format!(
@@ -331,10 +394,26 @@ impl LlvmEmitter {
         let mut string_constants: HashMap<String, String> = HashMap::new();
         let mut str_counter = 0usize;
 
+        let mut externals_map: HashMap<String, IrExternal> = HashMap::new();
+        for ext in &module.externals {
+            externals_map.insert(ext.name.to_ascii_uppercase(), ext.clone());
+            for s in [&ext.lib, &ext.alias] {
+                if !string_constants.contains_key(s) {
+                    let name = format!("@.str.{}", str_counter);
+                    str_counter += 1;
+                    string_constants.insert(s.clone(), name);
+                }
+            }
+        }
+
+        let mut address_of_targets: HashSet<String> = HashSet::new();
         for func in &module.functions {
             for block in &func.blocks {
                 for inst in &block.instructions {
                     self.collect_strings_from_instruction(inst, &mut string_constants, &mut str_counter);
+                    if let IrInstruction::AddressOf { func_name, .. } = inst {
+                        address_of_targets.insert(func_name.to_ascii_uppercase());
+                    }
                 }
             }
         }
@@ -357,8 +436,56 @@ impl LlvmEmitter {
             if func.name.eq_ignore_ascii_case("Main") {
                 has_main_sub = true;
             }
-            out.push_str(&self.emit_function(func, &string_constants, &global_types, &module.udt_layouts, &module.class_layouts));
+            out.push_str(&self.emit_function(
+                func,
+                &string_constants,
+                &global_types,
+                &module.udt_layouts,
+                &module.class_layouts,
+                &externals_map,
+            ));
             out.push('\n');
+
+            // On Win32, emit an x86_stdcallcc callback thunk for any function taken via AddressOf
+            if !self.is_64bit && address_of_targets.contains(&func.name.to_ascii_uppercase()) {
+                let ret_ty = func
+                    .return_type
+                    .as_ref()
+                    .map(|t| self.llvm_type_for_target(t))
+                    .unwrap_or("void");
+                let mut thunk_params = Vec::new();
+                let mut call_args = Vec::new();
+                for (idx, p) in func.params.iter().enumerate() {
+                    let p_ty = if !p.is_by_val && matches!(p.vb_type, VbType::UserDefined(_)) {
+                        "ptr"
+                    } else {
+                        self.llvm_type_for_target(&p.vb_type)
+                    };
+                    thunk_params.push(format!("{} %p{}", p_ty, idx));
+                    call_args.push(format!("{} %p{}", p_ty, idx));
+                }
+                out.push_str(&format!(
+                    "define x86_stdcallcc {} @\"__stdcall_thunk_{}\"({}) {{\nentry:\n",
+                    ret_ty,
+                    func.name,
+                    thunk_params.join(", ")
+                ));
+                if ret_ty == "void" {
+                    out.push_str(&format!(
+                        "  call void @\"{}\"({})\n  ret void\n}}\n\n",
+                        func.name,
+                        call_args.join(", ")
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "  %rv = call {} @\"{}\"({})\n  ret {} %rv\n}}\n\n",
+                        ret_ty,
+                        func.name,
+                        call_args.join(", "),
+                        ret_ty
+                    ));
+                }
+            }
         }
 
         // Standard C main entry point wrapper
@@ -436,13 +563,14 @@ impl LlvmEmitter {
         global_types: &HashMap<String, String>,
         udt_layouts: &HashMap<String, UdtLayout>,
         class_layouts: &HashMap<String, ClassLayout>,
+        externals_map: &HashMap<String, IrExternal>,
     ) -> String {
         let mut out = String::new();
 
         let ret_llvm_ty = func
             .return_type
             .as_ref()
-            .map(Self::llvm_type)
+            .map(|t| self.llvm_type_for_target(t))
             .unwrap_or("void");
 
         // Format parameters
@@ -457,7 +585,7 @@ impl LlvmEmitter {
                 if is_byref_ptr(p) {
                     format!("ptr %\"arg_{}\"", p.name)
                 } else {
-                    format!("{} %\"arg_{}\"", Self::llvm_type(&p.vb_type), p.name)
+                    format!("{} %\"arg_{}\"", self.llvm_type_for_target(&p.vb_type), p.name)
                 }
             })
             .collect();
@@ -499,8 +627,8 @@ impl LlvmEmitter {
                         local_types.insert(
                             key,
                             (
-                                Self::llvm_type(vb_type).to_string(),
-                                vb_type.alignment(true).max(1),
+                                self.llvm_type_for_target(vb_type).to_string(),
+                                vb_type.alignment(self.is_64bit).max(1),
                             ),
                         );
                     }
@@ -510,12 +638,108 @@ impl LlvmEmitter {
 
         let mut branch_counter = 0usize;
 
+        // Build per-function error handling context
+        let mut label_map: HashMap<String, String> = HashMap::new();
+        for b in &func.blocks {
+            label_map.insert(b.label.to_ascii_uppercase(), b.label.clone());
+        }
+
+        let mut err_enabled = false;
+        let mut handler_ids: HashMap<String, i32> = HashMap::new();
+        let mut handler_labels: Vec<(i32, String)> = Vec::new();
+        let mut fallible_temp_slots: HashMap<usize, String> = HashMap::new();
+
+        for b in &func.blocks {
+            for inst in &b.instructions {
+                match inst {
+                    IrInstruction::PushErrorHandler { target } => {
+                        err_enabled = true;
+                        if target != "__resume_next" {
+                            let key = target.to_ascii_uppercase();
+                            if !handler_ids.contains_key(&key) {
+                                let resolved = label_map.get(&key).cloned().unwrap_or_else(|| target.clone());
+                                let hid = (handler_labels.len() + 1) as i32;
+                                handler_ids.insert(key, hid);
+                                handler_labels.push((hid, resolved));
+                            }
+                        }
+                    }
+                    IrInstruction::PopErrorHandler | IrInstruction::Resume { .. } => {
+                        err_enabled = true;
+                    }
+                    IrInstruction::BinaryOp {
+                        dest,
+                        op: IrBinaryOp::Div | IrBinaryOp::IntDiv | IrBinaryOp::Mod,
+                        result_type,
+                        ..
+                    } if result_type != &VbType::Variant => {
+                        err_enabled = true;
+                        fallible_temp_slots
+                            .insert(*dest, self.llvm_type_for_target(result_type).to_string());
+                    }
+                    IrInstruction::Call {
+                        dest,
+                        name,
+                        return_type,
+                        ..
+                    } => {
+                        if name == "vb6_err_raise" {
+                            err_enabled = true;
+                        } else if !name.starts_with("vb6_")
+                            && !name.eq_ignore_ascii_case("MsgBox")
+                            && !externals_map.contains_key(&name.to_ascii_uppercase())
+                        {
+                            err_enabled = true;
+                            if let Some(d) = dest {
+                                let rty = return_type
+                                    .as_ref()
+                                    .map(|t| self.llvm_type_for_target(t))
+                                    .unwrap_or("i32");
+                                if rty != "void" {
+                                    fallible_temp_slots.insert(*d, rty.to_string());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut err_ctx = ErrorEmitCtx {
+            enabled: err_enabled,
+            label_map,
+            handler_ids,
+            handler_labels,
+            resume_conts: Vec::new(),
+            fallible_temp_slots,
+        };
+
         // Emit blocks
         for (block_idx, block) in func.blocks.iter().enumerate() {
             out.push_str(&format!("{}:\n", block.label));
 
             // In entry block, emit all allocas first so they dominate the whole function
             if block_idx == 0 {
+                if err_ctx.enabled {
+                    out.push_str("  %\"__err_mode\" = alloca i32, align 4\n");
+                    out.push_str("  store i32 0, ptr %\"__err_mode\"\n");
+                    out.push_str("  %\"__resume_id\" = alloca i32, align 4\n");
+                    out.push_str("  store i32 0, ptr %\"__resume_id\"\n");
+                    let mut slot_keys: Vec<usize> = err_ctx.fallible_temp_slots.keys().copied().collect();
+                    slot_keys.sort();
+                    for d in slot_keys {
+                        let ty = &err_ctx.fallible_temp_slots[&d];
+                        let def_val = match ty.as_str() {
+                            "float" | "double" => "0.0",
+                            "ptr" => "null",
+                            t if t.starts_with('[') => "zeroinitializer",
+                            _ => "0",
+                        };
+                        out.push_str(&format!("  %\"__tmp_err_{}\" = alloca {}\n", d, ty));
+                        out.push_str(&format!("  store {} {}, ptr %\"__tmp_err_{}\"\n", ty, def_val, d));
+                    }
+                }
                 let mut emitted_allocas = std::collections::HashSet::new();
                 for b in &func.blocks {
                     for inst in &b.instructions {
@@ -545,8 +769,8 @@ impl LlvmEmitter {
                                         total_sz, name
                                     ));
                                 } else {
-                                    let llvm_ty = Self::llvm_type(vb_type);
-                                    let align = vb_type.alignment(true).max(1);
+                                    let llvm_ty = self.llvm_type_for_target(vb_type);
+                                    let align = vb_type.alignment(self.is_64bit).max(1);
                                     out.push_str(&format!(
                                         "  %\"local_{}\" = alloca {}, align {}\n",
                                         name, llvm_ty, align
@@ -570,7 +794,7 @@ impl LlvmEmitter {
                             p.name, p.name
                         ));
                     } else {
-                        let llvm_ty = Self::llvm_type(&p.vb_type);
+                        let llvm_ty = self.llvm_type_for_target(&p.vb_type);
                         out.push_str(&format!(
                             "  store {} %\"arg_{}\", ptr %\"local_{}\"\n",
                             llvm_ty, p.name, p.name
@@ -591,6 +815,8 @@ impl LlvmEmitter {
                     &byref_params,
                     udt_layouts,
                     class_layouts,
+                    externals_map,
+                    &mut err_ctx,
                     &mut branch_counter,
                 );
                 if matches!(
@@ -610,12 +836,46 @@ impl LlvmEmitter {
                     let def_val = Self::llvm_default_val(ret_ty);
                     out.push_str(&format!(
                         "  ret {} {}\n",
-                        Self::llvm_type(ret_ty),
+                        self.llvm_type_for_target(ret_ty),
                         def_val
                     ));
                 } else {
                     out.push_str("  ret void\n");
                 }
+            }
+        }
+
+        if err_ctx.enabled {
+            out.push_str("__err_dispatch:\n");
+            out.push_str("  %__em_val = load i32, ptr %\"__err_mode\"\n");
+            out.push_str("  switch i32 %__em_val, label %__err_unhandled [\n");
+            out.push_str("    i32 -1, label %__resume_next_dispatch\n");
+            for (hid, hlbl) in &err_ctx.handler_labels {
+                out.push_str(&format!("    i32 {}, label %{}\n", hid, hlbl));
+            }
+            out.push_str("  ]\n");
+
+            out.push_str("__resume_next_dispatch:\n");
+            out.push_str("  %__rid_val = load i32, ptr %\"__resume_id\"\n");
+            out.push_str("  switch i32 %__rid_val, label %__err_unhandled [\n");
+            for (rid, rlbl) in &err_ctx.resume_conts {
+                out.push_str(&format!("    i32 {}, label %{}\n", rid, rlbl));
+            }
+            out.push_str("  ]\n");
+
+            out.push_str("__err_unhandled:\n");
+            if func.name.eq_ignore_ascii_case("Main") {
+                out.push_str("  call void @vb6_err_unhandled()\n");
+            }
+            if let Some(ref ret_ty) = func.return_type {
+                let def_val = Self::llvm_default_val(ret_ty);
+                out.push_str(&format!(
+                    "  ret {} {}\n",
+                    self.llvm_type_for_target(ret_ty),
+                    def_val
+                ));
+            } else {
+                out.push_str("  ret void\n");
             }
         }
 
@@ -663,6 +923,8 @@ impl LlvmEmitter {
         byref_params: &HashSet<String>,
         udt_layouts: &HashMap<String, UdtLayout>,
         class_layouts: &HashMap<String, ClassLayout>,
+        externals_map: &HashMap<String, IrExternal>,
+        err_ctx: &mut ErrorEmitCtx,
         branch_counter: &mut usize,
     ) {
         match inst {
@@ -808,7 +1070,7 @@ impl LlvmEmitter {
             } => {
                 let (left_val, left_ty) = self.format_operand(left, local_types, global_types, temp_types, string_constants);
                 let (right_val, right_ty) = self.format_operand(right, local_types, global_types, temp_types, string_constants);
-                let res_llvm_ty = Self::llvm_type(result_type);
+                let res_llvm_ty = self.llvm_type_for_target(result_type);
                 temp_types.insert(*dest, res_llvm_ty.to_string());
 
                 if result_type == &VbType::Variant {
@@ -848,10 +1110,59 @@ impl LlvmEmitter {
                         _ => "add",
                     };
 
-                    out.push_str(&format!(
-                        "  %t{} = {} {} {}, {}\n",
-                        dest, op_str, left_ty, left_val, right_val
-                    ));
+                    if err_ctx.enabled && matches!(op, IrBinaryOp::Div | IrBinaryOp::IntDiv | IrBinaryOp::Mod) {
+                        *branch_counter += 1;
+                        let c_id = *branch_counter;
+                        let rid = (err_ctx.resume_conts.len() + 1) as i32;
+                        let cont_lbl = format!("__err_cont_{}", rid);
+                        err_ctx.resume_conts.push((rid, cont_lbl.clone()));
+
+                        let div_zero_lbl = format!("__div_zero_{}", c_id);
+                        let div_ok_lbl = format!("__div_ok_{}", c_id);
+
+                        if op_str == "fdiv" {
+                            out.push_str(&format!(
+                                "  %div_z_{} = fcmp oeq {} {}, 0.0\n",
+                                c_id, right_ty, right_val
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "  %div_z_{} = icmp eq {} {}, 0\n",
+                                c_id, right_ty, right_val
+                            ));
+                        }
+                        out.push_str(&format!(
+                            "  br i1 %div_z_{}, label %{}, label %{}\n",
+                            c_id, div_zero_lbl, div_ok_lbl
+                        ));
+
+                        out.push_str(&format!("{}:\n", div_zero_lbl));
+                        out.push_str("  call void @vb6_err_raise(i32 11, ptr null, ptr null, ptr null, i32 0)\n");
+                        out.push_str(&format!("  store i32 {}, ptr %\"__resume_id\"\n", rid));
+                        out.push_str("  br label %__err_dispatch\n");
+
+                        out.push_str(&format!("{}:\n", div_ok_lbl));
+                        out.push_str(&format!(
+                            "  %raw_div_{} = {} {} {}, {}\n",
+                            c_id, op_str, left_ty, left_val, right_val
+                        ));
+                        out.push_str(&format!(
+                            "  store {} %raw_div_{}, ptr %\"__tmp_err_{}\"\n",
+                            res_llvm_ty, c_id, dest
+                        ));
+                        out.push_str(&format!("  br label %{}\n", cont_lbl));
+
+                        out.push_str(&format!("{}:\n", cont_lbl));
+                        out.push_str(&format!(
+                            "  %t{} = load {}, ptr %\"__tmp_err_{}\"\n",
+                            dest, res_llvm_ty, dest
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "  %t{} = {} {} {}, {}\n",
+                            dest, op_str, left_ty, left_val, right_val
+                        ));
+                    }
                 }
             }
             IrInstruction::UnaryOp {
@@ -861,7 +1172,7 @@ impl LlvmEmitter {
                 result_type,
             } => {
                 let (op_val, op_ty) = self.format_operand(operand, local_types, global_types, temp_types, string_constants);
-                let res_llvm_ty = Self::llvm_type(result_type);
+                let res_llvm_ty = self.llvm_type_for_target(result_type);
                 temp_types.insert(*dest, res_llvm_ty.to_string());
 
                 if result_type == &VbType::Variant {
@@ -999,7 +1310,12 @@ impl LlvmEmitter {
                 }
             }
             IrInstruction::Branch { target } => {
-                out.push_str(&format!("  br label %{}\n", target));
+                let resolved = err_ctx
+                    .label_map
+                    .get(&target.to_ascii_uppercase())
+                    .map(|s| s.as_str())
+                    .unwrap_or(target.as_str());
+                out.push_str(&format!("  br label %{}\n", resolved));
             }
             IrInstruction::BranchIf {
                 condition,
@@ -1060,14 +1376,96 @@ impl LlvmEmitter {
                     return;
                 }
 
+                if let Some(ext) = externals_map.get(&name.to_ascii_uppercase()) {
+                    *branch_counter += 1;
+                    let c_id = *branch_counter;
+                    let lib_sym = string_constants.get(&ext.lib).map(|s| s.as_str()).unwrap_or("null");
+                    let alias_sym = string_constants.get(&ext.alias).map(|s| s.as_str()).unwrap_or("null");
+                    let fn_ptr = format!("%api_fn_{}", c_id);
+                    out.push_str(&format!(
+                        "  {} = call ptr @vb6_load_api(ptr {}, ptr {})\n",
+                        fn_ptr, lib_sym, alias_sym
+                    ));
+
+                    let ret_llvm_ty = ext
+                        .return_type
+                        .as_ref()
+                        .map(|t| self.llvm_type_for_target(t))
+                        .unwrap_or("void");
+
+                    let mut args_formatted: Vec<String> = Vec::new();
+                    for (i, arg) in args.iter().enumerate() {
+                        let param_opt = ext.params.get(i);
+                        let is_by_val = param_opt.map(|p| p.is_by_val).unwrap_or(true);
+                        if !is_by_val {
+                            match arg {
+                                Operand::Local(_) | Operand::Global(_) => {
+                                    let ptr_val = self.format_base_ptr(arg, byref_params, out, branch_counter);
+                                    args_formatted.push(format!("ptr {}", ptr_val));
+                                }
+                                _ => {
+                                    let (val, ty) = self.format_operand(arg, local_types, global_types, temp_types, string_constants);
+                                    if ty == "ptr" {
+                                        args_formatted.push(format!("ptr {}", val));
+                                    } else {
+                                        *branch_counter += 1;
+                                        let slot = format!("%api_byref_{}", branch_counter);
+                                        out.push_str(&format!("  {} = alloca {}\n", slot, ty));
+                                        out.push_str(&format!("  store {} {}, ptr {}\n", ty, val, slot));
+                                        args_formatted.push(format!("ptr {}", slot));
+                                    }
+                                }
+                            }
+                        } else {
+                            let (arg_val, arg_ty) = self.format_operand(arg, local_types, global_types, temp_types, string_constants);
+                            if let Some(p) = param_opt {
+                                let expected_ty = self.llvm_type_for_target(&p.vb_type);
+                                if expected_ty == "ptr" && (arg_ty == "i32" || arg_ty == "i64") {
+                                    *branch_counter += 1;
+                                    let pcast = format!("%api_pcast_{}", branch_counter);
+                                    out.push_str(&format!("  {} = inttoptr {} {} to ptr\n", pcast, arg_ty, arg_val));
+                                    args_formatted.push(format!("ptr {}", pcast));
+                                } else {
+                                    let (cast_val, final_ty) = cast_arg(&arg_val, &arg_ty, expected_ty, out, branch_counter);
+                                    args_formatted.push(format!("{} {}", final_ty, cast_val));
+                                }
+                            } else {
+                                args_formatted.push(format!("{} {}", arg_ty, arg_val));
+                            }
+                        }
+                    }
+
+                    let cc = if self.is_64bit { "" } else { "x86_stdcallcc " };
+                    if let Some(dest_id) = dest {
+                        temp_types.insert(*dest_id, ret_llvm_ty.to_string());
+                        out.push_str(&format!(
+                            "  %t{} = call {}{} {}({})\n",
+                            dest_id,
+                            cc,
+                            ret_llvm_ty,
+                            fn_ptr,
+                            args_formatted.join(", ")
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "  call {}{} {}({})\n",
+                            cc,
+                            ret_llvm_ty,
+                            fn_ptr,
+                            args_formatted.join(", ")
+                        ));
+                    }
+                    return;
+                }
+
                 let sig_opt = Self::get_runtime_func_sig(name);
                 let (fn_symbol, ret_llvm_ty) = if let Some((rt_ret_ty, _)) = sig_opt {
                     (format!("@{}", name), rt_ret_ty.to_string())
                 } else if name.starts_with("vb6_") {
-                    let rty = return_type.as_ref().map(Self::llvm_type).unwrap_or("void");
+                    let rty = return_type.as_ref().map(|t| self.llvm_type_for_target(t)).unwrap_or("void");
                     (format!("@{}", name), rty.to_string())
                 } else {
-                    let rty = return_type.as_ref().map(Self::llvm_type).unwrap_or("void");
+                    let rty = return_type.as_ref().map(|t| self.llvm_type_for_target(t)).unwrap_or("void");
                     (format!("@\"{}\"", name), rty.to_string())
                 };
 
@@ -1089,7 +1487,69 @@ impl LlvmEmitter {
                     args_formatted.push(format!("{} {}", arg_ty, arg_val));
                 }
 
-                if let Some(dest_id) = dest {
+                let is_user_call = !name.starts_with("vb6_")
+                    && !name.eq_ignore_ascii_case("MsgBox")
+                    && !externals_map.contains_key(&name.to_ascii_uppercase());
+
+                if err_ctx.enabled && name == "vb6_err_raise" {
+                    let rid = (err_ctx.resume_conts.len() + 1) as i32;
+                    let cont_lbl = format!("__err_cont_{}", rid);
+                    err_ctx.resume_conts.push((rid, cont_lbl.clone()));
+                    out.push_str(&format!(
+                        "  call void @vb6_err_raise({})\n",
+                        args_formatted.join(", ")
+                    ));
+                    out.push_str(&format!("  store i32 {}, ptr %\"__resume_id\"\n", rid));
+                    out.push_str("  br label %__err_dispatch\n");
+                    out.push_str(&format!("{}:\n", cont_lbl));
+                } else if err_ctx.enabled && is_user_call {
+                    *branch_counter += 1;
+                    let c_id = *branch_counter;
+                    let rid = (err_ctx.resume_conts.len() + 1) as i32;
+                    let cont_lbl = format!("__err_cont_{}", rid);
+                    err_ctx.resume_conts.push((rid, cont_lbl.clone()));
+
+                    if let Some(dest_id) = dest {
+                        temp_types.insert(*dest_id, ret_llvm_ty.clone());
+                        out.push_str(&format!(
+                            "  %raw_call_{} = call {} {}({})\n",
+                            c_id,
+                            ret_llvm_ty,
+                            fn_symbol,
+                            args_formatted.join(", ")
+                        ));
+                        if ret_llvm_ty != "void" {
+                            out.push_str(&format!(
+                                "  store {} %raw_call_{}, ptr %\"__tmp_err_{}\"\n",
+                                ret_llvm_ty, c_id, dest_id
+                            ));
+                        }
+                    } else {
+                        out.push_str(&format!(
+                            "  call {} {}({})\n",
+                            ret_llvm_ty,
+                            fn_symbol,
+                            args_formatted.join(", ")
+                        ));
+                    }
+
+                    out.push_str(&format!("  %has_err_{} = call i32 @vb6_err_has_error()\n", c_id));
+                    out.push_str(&format!("  %is_err_{} = icmp ne i32 %has_err_{}, 0\n", c_id, c_id));
+                    out.push_str(&format!("  store i32 {}, ptr %\"__resume_id\"\n", rid));
+                    out.push_str(&format!(
+                        "  br i1 %is_err_{}, label %__err_dispatch, label %{}\n",
+                        c_id, cont_lbl
+                    ));
+                    out.push_str(&format!("{}:\n", cont_lbl));
+                    if let Some(dest_id) = dest {
+                        if ret_llvm_ty != "void" {
+                            out.push_str(&format!(
+                                "  %t{} = load {}, ptr %\"__tmp_err_{}\"\n",
+                                dest_id, ret_llvm_ty, dest_id
+                            ));
+                        }
+                    }
+                } else if let Some(dest_id) = dest {
                     temp_types.insert(*dest_id, ret_llvm_ty.clone());
                     out.push_str(&format!(
                         "  %t{} = call {} {}({})\n",
@@ -1115,7 +1575,7 @@ impl LlvmEmitter {
                     let def_val = Self::llvm_default_val(ret_ty);
                     out.push_str(&format!(
                         "  ret {} {}\n",
-                        Self::llvm_type(ret_ty),
+                        self.llvm_type_for_target(ret_ty),
                         def_val
                     ));
                 } else {
@@ -1138,7 +1598,7 @@ impl LlvmEmitter {
                 to_type,
             } => {
                 let (src_val, _) = self.format_operand(src, local_types, global_types, temp_types, string_constants);
-                let to_llvm_ty = Self::llvm_type(to_type);
+                let to_llvm_ty = self.llvm_type_for_target(to_type);
                 temp_types.insert(*dest, to_llvm_ty.to_string());
 
                 if to_type == &VbType::Variant {
@@ -1159,7 +1619,14 @@ impl LlvmEmitter {
                         VbType::Long | VbType::Enum(_) => {
                             out.push_str(&format!("  call void @vb6_variant_from_i32(ptr %var_dest_slot_{}, i32 {})\n", c_id, src_val));
                         }
-                        VbType::LongPtr | VbType::LongLong | VbType::Currency => {
+                        VbType::LongPtr => {
+                            if self.is_64bit {
+                                out.push_str(&format!("  call void @vb6_variant_from_i64(ptr %var_dest_slot_{}, i64 {})\n", c_id, src_val));
+                            } else {
+                                out.push_str(&format!("  call void @vb6_variant_from_i32(ptr %var_dest_slot_{}, i32 {})\n", c_id, src_val));
+                            }
+                        }
+                        VbType::LongLong | VbType::Currency => {
                             out.push_str(&format!("  call void @vb6_variant_from_i64(ptr %var_dest_slot_{}, i64 {})\n", c_id, src_val));
                         }
                         VbType::Single => {
@@ -1202,7 +1669,14 @@ impl LlvmEmitter {
                         VbType::Long | VbType::Enum(_) => {
                             out.push_str(&format!("  %t{} = call i32 @vb6_variant_to_i32(ptr %var_src_slot_{})\n", dest, c_id));
                         }
-                        VbType::LongPtr | VbType::LongLong | VbType::Currency => {
+                        VbType::LongPtr => {
+                            if self.is_64bit {
+                                out.push_str(&format!("  %t{} = call i64 @vb6_variant_to_i64(ptr %var_src_slot_{})\n", dest, c_id));
+                            } else {
+                                out.push_str(&format!("  %t{} = call i32 @vb6_variant_to_i32(ptr %var_src_slot_{})\n", dest, c_id));
+                            }
+                        }
+                        VbType::LongLong | VbType::Currency => {
                             out.push_str(&format!("  %t{} = call i64 @vb6_variant_to_i64(ptr %var_src_slot_{})\n", dest, c_id));
                         }
                         VbType::Single => {
@@ -1235,7 +1709,7 @@ impl LlvmEmitter {
                     } else if from_type.is_integer() {
                         *branch_counter += 1;
                         let c_id = *branch_counter;
-                        let from_llvm_ty = Self::llvm_type(from_type);
+                        let from_llvm_ty = self.llvm_type_for_target(from_type);
                         if from_llvm_ty != "i64" {
                             out.push_str(&format!("  %int_cast_{} = sext {} {} to i64\n", c_id, from_llvm_ty, src_val));
                             out.push_str(&format!(
@@ -1299,7 +1773,7 @@ impl LlvmEmitter {
                     } else if from_type.is_integer() {
                         *branch_counter += 1;
                         let c_id = *branch_counter;
-                        out.push_str(&format!("  %cmp_bool_{} = icmp ne {} {}, 0\n", c_id, Self::llvm_type(from_type), src_val));
+                        out.push_str(&format!("  %cmp_bool_{} = icmp ne {} {}, 0\n", c_id, self.llvm_type_for_target(from_type), src_val));
                         out.push_str(&format!("  %t{} = select i1 %cmp_bool_{}, i16 -1, i16 0\n", dest, c_id));
                     } else {
                         out.push_str(&format!("  %t{} = add i16 {}, 0\n", dest, src_val));
@@ -1310,7 +1784,7 @@ impl LlvmEmitter {
                     } else if to_type == &VbType::Byte {
                         out.push_str(&format!("  %t{} = trunc i16 {} to i8\n", dest, src_val));
                     } else if to_type.is_integer() {
-                        let to_size = to_type.size_in_bytes(true);
+                        let to_size = to_type.size_in_bytes(self.is_64bit);
                         if to_size > 2 {
                             out.push_str(&format!("  %t{} = sext i16 {} to {}\n", dest, src_val, to_llvm_ty));
                         } else {
@@ -1320,13 +1794,14 @@ impl LlvmEmitter {
                         out.push_str(&format!("  %t{} = add i16 {}, 0\n", dest, src_val));
                     }
                 } else if from_type.is_integer() && to_type.is_integer() {
-                    let from_size = from_type.size_in_bytes(true);
-                    let to_size = to_type.size_in_bytes(true);
+                    let from_size = from_type.size_in_bytes(self.is_64bit);
+                    let to_size = to_type.size_in_bytes(self.is_64bit);
+                    let from_llvm_ty = self.llvm_type_for_target(from_type);
                     if from_size < to_size {
                         out.push_str(&format!(
                             "  %t{} = sext {} {} to {}\n",
                             dest,
-                            Self::llvm_type(from_type),
+                            from_llvm_ty,
                             src_val,
                             to_llvm_ty
                         ));
@@ -1334,7 +1809,7 @@ impl LlvmEmitter {
                         out.push_str(&format!(
                             "  %t{} = trunc {} {} to {}\n",
                             dest,
-                            Self::llvm_type(from_type),
+                            from_llvm_ty,
                             src_val,
                             to_llvm_ty
                         ));
@@ -1342,7 +1817,7 @@ impl LlvmEmitter {
                         out.push_str(&format!(
                             "  %t{} = add {} {}, 0\n",
                             dest,
-                            Self::llvm_type(from_type),
+                            from_llvm_ty,
                             src_val
                         ));
                     }
@@ -1350,7 +1825,7 @@ impl LlvmEmitter {
                     out.push_str(&format!(
                         "  %t{} = sitofp {} {} to {}\n",
                         dest,
-                        Self::llvm_type(from_type),
+                        self.llvm_type_for_target(from_type),
                         src_val,
                         to_llvm_ty
                     ));
@@ -1358,7 +1833,7 @@ impl LlvmEmitter {
                     out.push_str(&format!(
                         "  %t{} = fptosi {} {} to {}\n",
                         dest,
-                        Self::llvm_type(from_type),
+                        self.llvm_type_for_target(from_type),
                         src_val,
                         to_llvm_ty
                     ));
@@ -1548,7 +2023,7 @@ impl LlvmEmitter {
                     ));
                     temp_types.insert(*dest, "ptr".to_string());
                 } else {
-                    let llvm_ty = Self::llvm_type(elem_type);
+                    let llvm_ty = self.llvm_type_for_target(elem_type);
                     out.push_str(&format!(
                         "  %t{} = load {}, ptr %arr_elem_ptr_{}\n",
                         dest, llvm_ty, dest
@@ -1605,7 +2080,7 @@ impl LlvmEmitter {
                     ));
                 } else {
                     let (val_str, val_ty) = self.format_operand(value, local_types, global_types, temp_types, string_constants);
-                    let elem_llvm_ty = Self::llvm_type(elem_type);
+                    let elem_llvm_ty = self.llvm_type_for_target(elem_type);
                     let final_val = if val_ty != elem_llvm_ty {
                         let cast_val = format!("%arr_set_val_cast_{}", set_id);
                         if val_ty == "i32" && elem_llvm_ty == "i64" {
@@ -1746,7 +2221,7 @@ impl LlvmEmitter {
                         temp_types.insert(*dest, "[24 x i8]".to_string());
                     }
                     _ => {
-                        let llvm_ty = Self::llvm_type(member_type);
+                        let llvm_ty = self.llvm_type_for_target(member_type);
                         out.push_str(&format!(
                             "  %t{} = load {}, ptr {}\n",
                             dest, llvm_ty, member_ptr
@@ -1796,7 +2271,7 @@ impl LlvmEmitter {
                         }
                     }
                     _ => {
-                        let target_llvm_ty = Self::llvm_type(member_type);
+                        let target_llvm_ty = self.llvm_type_for_target(member_type);
                         let final_val = if val_ty != target_llvm_ty {
                             *branch_counter += 1;
                             let cast_v = format!("%set_mem_cast_{}", branch_counter);
@@ -1849,6 +2324,55 @@ impl LlvmEmitter {
                 let (obj_val, _) = self.format_operand(object, local_types, global_types, temp_types, string_constants);
                 out.push_str(&format!("  call void @vb6_object_release(ptr {})\n", obj_val));
             }
+            IrInstruction::PushErrorHandler { target } => {
+                if err_ctx.enabled {
+                    if target == "__resume_next" {
+                        out.push_str("  store i32 -1, ptr %\"__err_mode\"\n");
+                    } else if let Some(&hid) = err_ctx.handler_ids.get(&target.to_ascii_uppercase()) {
+                        out.push_str(&format!("  store i32 {}, ptr %\"__err_mode\"\n", hid));
+                    }
+                }
+            }
+            IrInstruction::PopErrorHandler => {
+                if err_ctx.enabled {
+                    out.push_str("  store i32 0, ptr %\"__err_mode\"\n");
+                }
+            }
+            IrInstruction::Resume { target } => {
+                out.push_str("  call void @vb6_err_clear()\n");
+                match target {
+                    Some(lbl) if lbl != "__resume_next" => {
+                        let resolved = err_ctx
+                            .label_map
+                            .get(&lbl.to_ascii_uppercase())
+                            .map(|s| s.as_str())
+                            .unwrap_or(lbl.as_str());
+                        out.push_str(&format!("  br label %{}\n", resolved));
+                    }
+                    _ => {
+                        if err_ctx.enabled {
+                            out.push_str("  br label %__resume_next_dispatch\n");
+                        } else {
+                            out.push_str("  ret void\n");
+                        }
+                    }
+                }
+            }
+            IrInstruction::AddressOf { dest, func_name } => {
+                if self.is_64bit {
+                    temp_types.insert(*dest, "i64".to_string());
+                    out.push_str(&format!(
+                        "  %t{} = ptrtoint ptr @\"{}\" to i64\n",
+                        dest, func_name
+                    ));
+                } else {
+                    temp_types.insert(*dest, "i32".to_string());
+                    out.push_str(&format!(
+                        "  %t{} = ptrtoint ptr @\"__stdcall_thunk_{}\" to i32\n",
+                        dest, func_name
+                    ));
+                }
+            }
             _ => {}
         }
     }
@@ -1884,7 +2408,7 @@ impl LlvmEmitter {
                 (format!("@\"{}\"", name), ty)
             }
             Operand::Constant(c) => match c {
-                IrConstant::Int(v, ty) => (v.to_string(), Self::llvm_type(ty).to_string()),
+                IrConstant::Int(v, ty) => (v.to_string(), self.llvm_type_for_target(ty).to_string()),
                 IrConstant::Float(v) => (format!("{:.6}", v), "double".to_string()),
                 IrConstant::String(s) => {
                     if let Some(global_name) = string_constants.get(s) {

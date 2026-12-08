@@ -1,32 +1,50 @@
-//! Command Line Interface (CLI) for VB6 Open Compiler (`vb6c`).
+//! Command Line Interface (CLI) for ViBa7 Dual-Target Compiler (`vb7c`).
+//! Implements ViBa7 TOOLCHAIN_SPEC v1.0 (build, check, version, --format json)
+//! alongside direct project/source invocation for standalone usage.
 
-use anyhow::Context;
-use clap::Parser;
-use std::path::PathBuf;
-use vb6_backend::Backend;
-use vb6_compiler::ir::compile_to_ir;
-use vb6_compiler::parse_source;
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use vb6_backend::{Backend, TargetArch};
+use vb6_compiler::ir::compile_to_ir_for_target;
+use vb6_compiler::parse_source_with_defines;
+use vb6_compiler::preprocessor::Defines;
 use vb6_compiler::semantic::SemanticAnalyzer;
 use vb6_linker::Linker;
 use vb6_project::VbProject;
 
-#[derive(Parser, Debug)]
-#[command(name = "vb6c")]
-#[command(author = "VB6 Open Compiler Contributors")]
-#[command(version = "0.1.0")]
-#[command(about = "Open source Microsoft Visual Basic 6.0 compiler for Windows x64 (PE32+)", long_about = None)]
-struct Args {
-    /// Path to the VB6 project (.vbp) or source file (.bas, .frm, .cls)
-    #[arg(required = true)]
-    input: PathBuf,
+const COMPILER_NAME: &str = "vb7c";
+const COMPILER_VERSION: &str = "0.2.0";
 
-    /// Target architecture (x64, x86, arm64)
-    #[arg(long, default_value = "x64")]
+#[derive(Parser, Debug)]
+#[command(name = "vb7c")]
+#[command(author = "ViBa7 / VB6 Open Compiler Contributors")]
+#[command(version = COMPILER_VERSION)]
+#[command(about = "ViBa7 Dual-Target Compiler (Win32 PE32 / Win64 PE32+) for ViBa7-x86 IDE and VB6", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    subcommand: Option<Commands>,
+
+    /// Direct input path when invoked without a subcommand (.vbp, .bas, .frm, .cls)
+    #[arg(value_name = "INPUT")]
+    input: Option<PathBuf>,
+
+    /// Target architecture (win32, x86, win64, x64)
+    #[arg(short = 't', long, default_value = "win64")]
     target: String,
 
     /// Output binary path
-    #[arg(short, long)]
+    #[arg(short = 'o', long = "out", alias = "output")]
     output: Option<PathBuf>,
+
+    /// Output format (text, json)
+    #[arg(short = 'f', long, default_value = "text")]
+    format: String,
+
+    /// PE mode (gui, console, dll, ocx)
+    #[arg(short = 'm', long, default_value = "gui")]
+    mode: String,
 
     /// Emit textual VB6 IR to console
     #[arg(long, default_value_t = false)]
@@ -36,68 +54,430 @@ struct Args {
     #[arg(long, default_value_t = false)]
     emit_llvm: bool,
 
+    /// Optimization level (none, speed, size)
+    #[arg(short = 'O', long, default_value = "none")]
+    optimize: String,
+
+    /// Build with release optimizations (legacy flag)
+    #[arg(long, default_value_t = false)]
+    release: bool,
+
+    /// Build with debug symbols
+    #[arg(short = 'g', long, default_value_t = false)]
+    debug: bool,
+
+    /// Conditional compilation defines (KEY=VALUE)
+    #[arg(short = 'd', long = "define")]
+    defines: Vec<String>,
+
+    /// Enable verbose diagnostic output
+    #[arg(short = 'v', long, default_value_t = false)]
+    verbose: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Compile and link a project (.vbp) or source file into a native binary
+    Build(BuildCheckArgs),
+    /// Perform lexical, syntactic and semantic checks without emitting binaries
+    Check(BuildCheckArgs),
+    /// Print compiler version, supported targets, and toolchain status
+    Version {
+        #[arg(short = 'f', long, default_value = "text")]
+        format: String,
+    },
+}
+
+#[derive(Parser, Debug, Clone)]
+struct BuildCheckArgs {
+    /// Path to the VB6/ViBa7 project (.vbp) or source file (.bas, .frm, .cls)
+    #[arg(short = 'p', long = "project", value_name = "PATH")]
+    project: Option<PathBuf>,
+
+    /// Positional input path if --project is not provided
+    #[arg(value_name = "INPUT")]
+    input: Option<PathBuf>,
+
+    /// Target architecture (win32, x86, win64, x64)
+    #[arg(short = 't', long, default_value = "win64")]
+    target: String,
+
+    /// Output binary path
+    #[arg(short = 'o', long = "out", alias = "output")]
+    output: Option<PathBuf>,
+
+    /// Output format (text, json)
+    #[arg(short = 'f', long, default_value = "text")]
+    format: String,
+
+    /// PE mode (gui, console, dll, ocx)
+    #[arg(short = 'm', long, default_value = "gui")]
+    mode: String,
+
+    /// Emit textual VB6 IR to console
+    #[arg(long, default_value_t = false)]
+    emit_ir: bool,
+
+    /// Emit textual LLVM IR to console
+    #[arg(long, default_value_t = false)]
+    emit_llvm: bool,
+
+    /// Optimization level (none, speed, size)
+    #[arg(short = 'O', long, default_value = "none")]
+    optimize: String,
+
     /// Build with release optimizations
     #[arg(long, default_value_t = false)]
     release: bool,
 
     /// Build with debug symbols
-    #[arg(long, default_value_t = false)]
+    #[arg(short = 'g', long, default_value_t = false)]
     debug: bool,
 
+    /// Conditional compilation defines (KEY=VALUE)
+    #[arg(short = 'd', long = "define")]
+    defines: Vec<String>,
+
     /// Enable verbose diagnostic output
-    #[arg(short, long, default_value_t = false)]
+    #[arg(short = 'v', long, default_value_t = false)]
     verbose: bool,
 }
 
-fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CompilerInfoJson {
+    name: &'static str,
+    version: &'static str,
+    architecture: &'static str,
+}
 
-    println!("VB6 Open Compiler x64 v0.1.0");
-    println!("Source: {}", args.input.display());
-    println!("Target: Windows {}", args.target);
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticJson {
+    id: String,
+    severity: &'static str,
+    file: String,
+    line: usize,
+    column: usize,
+    message: String,
+}
 
-    let ext = args
-        .input
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatisticsJson {
+    files_compiled: usize,
+    total_lines: usize,
+    code_size_bytes: usize,
+    data_size_bytes: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ViBaCompilerOutput {
+    protocol_version: &'static str,
+    compiler: CompilerInfoJson,
+    command: &'static str,
+    target: &'static str,
+    status: &'static str,
+    exit_code: i32,
+    duration_ms: u128,
+    output_binary: Option<String>,
+    output_pdb: Option<String>,
+    diagnostics: Vec<DiagnosticJson>,
+    statistics: StatisticsJson,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VersionJson {
+    name: &'static str,
+    version: &'static str,
+    protocol_version: &'static str,
+    supported_targets: Vec<&'static str>,
+}
+
+fn main() {
+    let cli = Cli::parse();
+
+    match cli.subcommand {
+        Some(Commands::Version { format }) => {
+            if format.eq_ignore_ascii_case("json") {
+                let v = VersionJson {
+                    name: COMPILER_NAME,
+                    version: COMPILER_VERSION,
+                    protocol_version: "1.0",
+                    supported_targets: vec!["win32", "win64"],
+                };
+                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            } else {
+                println!("{} v{} (ViBa7 Dual-Target Compiler: win32 / win64)", COMPILER_NAME, COMPILER_VERSION);
+                println!("Protocol: TOOLCHAIN_SPEC 1.0");
+                println!("Targets:  win32 (PE32 i386), win64 (PE32+ AMD64)");
+            }
+        }
+        Some(Commands::Build(args)) => {
+            let code = execute_command("build", &args);
+            std::process::exit(code);
+        }
+        Some(Commands::Check(args)) => {
+            let code = execute_command("check", &args);
+            std::process::exit(code);
+        }
+        None => {
+            if cli.input.is_none() {
+                use clap::CommandFactory;
+                let _ = Cli::command().print_help();
+                println!();
+                std::process::exit(3);
+            }
+            let args = BuildCheckArgs {
+                project: None,
+                input: cli.input,
+                target: cli.target,
+                output: cli.output,
+                format: cli.format,
+                mode: cli.mode,
+                emit_ir: cli.emit_ir,
+                emit_llvm: cli.emit_llvm,
+                optimize: cli.optimize,
+                release: cli.release,
+                debug: cli.debug,
+                defines: cli.defines,
+                verbose: cli.verbose,
+            };
+            let code = execute_command("build", &args);
+            std::process::exit(code);
+        }
+    }
+}
+
+fn execute_command(command_name: &'static str, args: &BuildCheckArgs) -> i32 {
+    let start = Instant::now();
+    let is_json = args.format.eq_ignore_ascii_case("json");
+
+    let arch = match TargetArch::parse(&args.target) {
+        Ok(a) => a,
+        Err(err) => {
+            return emit_failure(
+                command_name,
+                TargetArch::Win64,
+                is_json,
+                3,
+                start.elapsed().as_millis(),
+                vec![DiagnosticJson {
+                    id: "VB7C_CLI_001".to_string(),
+                    severity: "error",
+                    file: String::new(),
+                    line: 0,
+                    column: 0,
+                    message: err.to_string(),
+                }],
+                0,
+                0,
+            );
+        }
+    };
+
+    let Some(input_path) = args.project.as_ref().or(args.input.as_ref()) else {
+        return emit_failure(
+            command_name,
+            arch,
+            is_json,
+            3,
+            start.elapsed().as_millis(),
+            vec![DiagnosticJson {
+                id: "VB7C_CLI_002".to_string(),
+                severity: "error",
+                file: String::new(),
+                line: 0,
+                column: 0,
+                message: "Missing input project (.vbp) or source file.".to_string(),
+            }],
+            0,
+            0,
+        );
+    };
+
+    if !input_path.exists() {
+        return emit_failure(
+            command_name,
+            arch,
+            is_json,
+            2,
+            start.elapsed().as_millis(),
+            vec![DiagnosticJson {
+                id: "VB7C_IO_001".to_string(),
+                severity: "error",
+                file: input_path.display().to_string(),
+                line: 0,
+                column: 0,
+                message: format!("Input file not found: {}", input_path.display()),
+            }],
+            0,
+            0,
+        );
+    }
+
+    let ext = input_path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
 
     let output_exe = args.output.clone().unwrap_or_else(|| {
-        let mut p = args.input.clone();
+        let mut p = input_path.clone();
         p.set_extension("exe");
         p
     });
 
-    match ext.as_str() {
-        "bas" | "frm" | "cls" => {
-            compile_single_source_file(&args.input, &output_exe, &args)?;
-        }
-        "vbp" => {
-            compile_vbp_project(&args.input, &output_exe, &args)?;
-        }
-        _ => {
-            anyhow::bail!("Unrecognized file format: .{}", ext);
-        }
+    if !is_json {
+        println!("{} v{} ({})", COMPILER_NAME, COMPILER_VERSION, arch.spec_name());
+        println!("Source: {}", input_path.display());
+        println!("Target: Windows {} ({})", arch.spec_name(), arch.triple());
     }
 
-    Ok(())
+    let result = match ext.as_str() {
+        "bas" | "frm" | "cls" => {
+            compile_single_source_file(command_name, input_path, &output_exe, arch, args, is_json)
+        }
+        "vbp" => compile_vbp_project(command_name, input_path, &output_exe, arch, args, is_json),
+        _ => Err((
+            3,
+            vec![DiagnosticJson {
+                id: "VB7C_CLI_003".to_string(),
+                severity: "error",
+                file: input_path.display().to_string(),
+                line: 0,
+                column: 0,
+                message: format!("Unrecognized file format: .{}", ext),
+            }],
+            0,
+            0,
+        )),
+    };
+
+    match result {
+        Ok((files_compiled, total_lines, out_bin)) => {
+            let duration_ms = start.elapsed().as_millis();
+            if is_json {
+                let payload = ViBaCompilerOutput {
+                    protocol_version: "1.0",
+                    compiler: CompilerInfoJson {
+                        name: COMPILER_NAME,
+                        version: COMPILER_VERSION,
+                        architecture: if arch.is_64bit() { "x64" } else { "x86" },
+                    },
+                    command: command_name,
+                    target: arch.spec_name(),
+                    status: "success",
+                    exit_code: 0,
+                    duration_ms,
+                    output_binary: out_bin.map(|p| p.display().to_string()),
+                    output_pdb: None,
+                    diagnostics: Vec::new(),
+                    statistics: StatisticsJson {
+                        files_compiled,
+                        total_lines,
+                        code_size_bytes: 0,
+                        data_size_bytes: 0,
+                    },
+                };
+                println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+            }
+            0
+        }
+        Err((exit_code, diagnostics, files_compiled, total_lines)) => emit_failure(
+            command_name,
+            arch,
+            is_json,
+            exit_code,
+            start.elapsed().as_millis(),
+            diagnostics,
+            files_compiled,
+            total_lines,
+        ),
+    }
 }
 
+fn emit_failure(
+    command_name: &'static str,
+    arch: TargetArch,
+    is_json: bool,
+    exit_code: i32,
+    duration_ms: u128,
+    diagnostics: Vec<DiagnosticJson>,
+    files_compiled: usize,
+    total_lines: usize,
+) -> i32 {
+    if is_json {
+        let payload = ViBaCompilerOutput {
+            protocol_version: "1.0",
+            compiler: CompilerInfoJson {
+                name: COMPILER_NAME,
+                version: COMPILER_VERSION,
+                architecture: if arch.is_64bit() { "x64" } else { "x86" },
+            },
+            command: command_name,
+            target: arch.spec_name(),
+            status: "error",
+            exit_code,
+            duration_ms,
+            output_binary: None,
+            output_pdb: None,
+            diagnostics,
+            statistics: StatisticsJson {
+                files_compiled,
+                total_lines,
+                code_size_bytes: 0,
+                data_size_bytes: 0,
+            },
+        };
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    } else {
+        for d in &diagnostics {
+            if d.file.is_empty() {
+                eprintln!("[{}] {}", d.id, d.message);
+            } else {
+                eprintln!("[{}] {}:{}:{}: {}", d.id, d.file, d.line, d.column, d.message);
+            }
+        }
+    }
+    exit_code
+}
+
+type CompileSuccess = (usize, usize, Option<PathBuf>);
+type CompileErr = (i32, Vec<DiagnosticJson>, usize, usize);
+
 fn compile_single_source_file(
-    source_path: &PathBuf,
-    output_exe: &PathBuf,
-    args: &Args,
-) -> anyhow::Result<()> {
+    command_name: &str,
+    source_path: &Path,
+    output_exe: &Path,
+    arch: TargetArch,
+    args: &BuildCheckArgs,
+    is_json: bool,
+) -> Result<CompileSuccess, CompileErr> {
     let module_name = source_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Module1");
 
-    println!("Parsing {}...", source_path.display());
-    let content = std::fs::read_to_string(source_path)
-        .with_context(|| format!("Failed to read source file: {}", source_path.display()))?;
+    let content = std::fs::read_to_string(source_path).map_err(|e| {
+        (
+            2,
+            vec![DiagnosticJson {
+                id: "VB7C_IO_002".to_string(),
+                severity: "error",
+                file: source_path.display().to_string(),
+                line: 0,
+                column: 0,
+                message: format!("Failed to read source file: {}", e),
+            }],
+            0,
+            0,
+        )
+    })?;
 
+    let total_lines = content.lines().count();
     let ext = source_path
         .extension()
         .and_then(|s| s.to_str())
@@ -125,105 +505,263 @@ fn compile_single_source_file(
         (content, module_name.to_string())
     };
 
-    let ast = parse_source(&content)
-        .map_err(|e| anyhow::anyhow!("Parser error: {}", e))?;
+    let mut defines = Defines::for_target(arch.is_64bit());
+    for d in &args.defines {
+        defines.apply_cli_define(d).map_err(|e| {
+            (
+                3,
+                vec![DiagnosticJson {
+                    id: "VB7C_CLI_004".to_string(),
+                    severity: "error",
+                    file: source_path.display().to_string(),
+                    line: 0,
+                    column: 0,
+                    message: format!("Invalid --define '{}': {}", d, e),
+                }],
+                0,
+                0,
+            )
+        })?;
+    }
 
-    println!("Semantic analysis...");
+    let ast = parse_source_with_defines(&content, &defines).map_err(|e| {
+        (
+            1,
+            vec![DiagnosticJson {
+                id: "VB7C_SYN_001".to_string(),
+                severity: "error",
+                file: source_path.display().to_string(),
+                line: 1,
+                column: 1,
+                message: format!("Parser error: {}", e),
+            }],
+            1,
+            total_lines,
+        )
+    })?;
+
     let mut analyzer = SemanticAnalyzer::new();
     if let Err(errors) = analyzer.analyze_file(&ast) {
-        eprintln!("Semantic verification failed with {} error(s):", errors.len());
-        for err in errors {
-            eprintln!("  - {}", err);
-        }
-        anyhow::bail!("Compilation aborted due to semantic errors.");
+        let diags = errors
+            .into_iter()
+            .map(|err| DiagnosticJson {
+                id: "VB7C_SEM_001".to_string(),
+                severity: "error",
+                file: source_path.display().to_string(),
+                line: 1,
+                column: 1,
+                message: err.to_string(),
+            })
+            .collect();
+        return Err((1, diags, 1, total_lines));
     }
 
-    println!("Generating VB6 IR...");
-    let ir = compile_to_ir(&ast, &effective_module_name);
+    if command_name == "check" {
+        return Ok((1, total_lines, None));
+    }
 
-    if args.emit_ir {
+    let ir = compile_to_ir_for_target(&ast, &effective_module_name, arch.is_64bit());
+    if args.emit_ir && !is_json {
         let ir_text = vb6_compiler::ir::IrPrinter::print_module(&ir);
-        println!("\n=== VB6 IR ===\n{}\n==============\n", ir_text);
+        println!("\n=== VB7 IR ===\n{}\n==============\n", ir_text);
     }
 
-    let backend = Backend::new(&args.target);
-    if args.emit_llvm {
+    let backend = Backend::new(arch.spec_name());
+    if args.emit_llvm && !is_json {
         let llvm_ir = backend.emit_llvm_ir(&ir, true);
         println!("\n=== LLVM IR ===\n{}\n===============\n", llvm_ir);
     }
 
-    println!("Generating native COFF x64 object file...");
     let temp_dir = std::env::temp_dir();
-    let temp_obj = temp_dir.join(format!("vb6_build_{}.obj", std::process::id()));
+    let temp_obj = temp_dir.join(format!("vb7_build_{}.obj", std::process::id()));
 
     backend
         .compile_to_object(&ir, &temp_obj, true)
-        .map_err(|e| anyhow::anyhow!("Backend code generation failed: {}", e))?;
+        .map_err(|e| {
+            (
+                10,
+                vec![DiagnosticJson {
+                    id: "VB7C_BE_001".to_string(),
+                    severity: "error",
+                    file: source_path.display().to_string(),
+                    line: 0,
+                    column: 0,
+                    message: format!("Backend code generation failed: {}", e),
+                }],
+                1,
+                total_lines,
+            )
+        })?;
 
-    println!("Linking native PE32+ executable...");
-    let linker = Linker::new().map_err(|e| anyhow::anyhow!("Linker discovery failed: {}", e))?;
+    let linker = Linker::new().map_err(|e| {
+        (
+            10,
+            vec![DiagnosticJson {
+                id: "VB7C_LNK_001".to_string(),
+                severity: "error",
+                file: source_path.display().to_string(),
+                line: 0,
+                column: 0,
+                message: format!("Linker discovery failed: {}", e),
+            }],
+            1,
+            total_lines,
+        )
+    })?;
+
     let pe_info = linker
-        .link_executable(&[&temp_obj], output_exe)
-        .map_err(|e| anyhow::anyhow!("Linking failed: {}", e))?;
+        .link_executable_for_target(&[&temp_obj], output_exe, arch.triple())
+        .map_err(|e| {
+            (
+                10,
+                vec![DiagnosticJson {
+                    id: "VB7C_LNK_002".to_string(),
+                    severity: "error",
+                    file: source_path.display().to_string(),
+                    line: 0,
+                    column: 0,
+                    message: format!("Linking failed: {}", e),
+                }],
+                1,
+                total_lines,
+            )
+        })?;
 
     let _ = std::fs::remove_file(&temp_obj);
 
-    println!("\n[SUCCESS] Built native Windows x64 executable: {}", output_exe.display());
-    println!("  Machine:       IMAGE_FILE_MACHINE_AMD64 (0x{:04X})", pe_info.machine);
-    println!("  Format:        PE32+ 64-bit (0x{:04X})", pe_info.magic);
-    println!("  Subsystem:     {}", pe_info.subsystem);
-    println!("  Sections:      {}", pe_info.section_count);
-    println!("  Entry Point:   0x{:08X}", pe_info.entry_point);
+    if !is_json {
+        println!("\n[SUCCESS] Built native Windows {} executable: {}", arch.spec_name(), output_exe.display());
+        println!("  Machine:       0x{:04X}", pe_info.machine);
+        println!("  Format:        0x{:04X}", pe_info.magic);
+        println!("  Subsystem:     {}", pe_info.subsystem);
+        println!("  Sections:      {}", pe_info.section_count);
+        println!("  Entry Point:   0x{:08X}", pe_info.entry_point);
+    }
 
-    Ok(())
+    Ok((1, total_lines, Some(output_exe.to_path_buf())))
 }
 
 fn compile_vbp_project(
-    project_path: &PathBuf,
-    output_exe: &PathBuf,
-    args: &Args,
-) -> anyhow::Result<()> {
-    println!("Loading project: {}...", project_path.display());
-    let project = VbProject::load_from_file(project_path)
-        .map_err(|e| anyhow::anyhow!("Failed to load project: {}", e))?;
+    command_name: &str,
+    project_path: &Path,
+    output_exe: &Path,
+    arch: TargetArch,
+    args: &BuildCheckArgs,
+    is_json: bool,
+) -> Result<CompileSuccess, CompileErr> {
+    let project = VbProject::load_from_file(project_path).map_err(|e| {
+        (
+            2,
+            vec![DiagnosticJson {
+                id: "VB7C_IO_003".to_string(),
+                severity: "error",
+                file: project_path.display().to_string(),
+                line: 0,
+                column: 0,
+                message: format!("Failed to load project: {}", e),
+            }],
+            0,
+            0,
+        )
+    })?;
 
-    println!("Project: {}", project.settings.name);
-    println!("Startup: {}", project.settings.startup);
+    let mut defines = Defines::for_target(arch.is_64bit());
+    for d in &args.defines {
+        defines.apply_cli_define(d).map_err(|e| {
+            (
+                3,
+                vec![DiagnosticJson {
+                    id: "VB7C_CLI_004".to_string(),
+                    severity: "error",
+                    file: project_path.display().to_string(),
+                    line: 0,
+                    column: 0,
+                    message: format!("Invalid --define '{}': {}", d, e),
+                }],
+                0,
+                0,
+            )
+        })?;
+    }
 
-    // If there is a standard module or startup file, compile it
     let mut combined_declarations = Vec::new();
+    let mut files_compiled = 0usize;
+    let mut total_lines = 0usize;
 
     for m in &project.modules {
-        println!("Reading module {}: {}", m.name, m.path.display());
-        let mut ast = parse_source(&m.code)
-            .map_err(|e| anyhow::anyhow!("Failed parsing {}: {}", m.name, e))?;
+        files_compiled += 1;
+        total_lines += m.code.lines().count();
+        let mut ast = parse_source_with_defines(&m.code, &defines).map_err(|e| {
+            (
+                1,
+                vec![DiagnosticJson {
+                    id: "VB7C_SYN_002".to_string(),
+                    severity: "error",
+                    file: m.path.display().to_string(),
+                    line: 1,
+                    column: 1,
+                    message: format!("Failed parsing {}: {}", m.name, e),
+                }],
+                files_compiled,
+                total_lines,
+            )
+        })?;
         combined_declarations.append(&mut ast.declarations);
     }
 
     for c in &project.classes {
-        println!("Reading class module {}: {}", c.name, c.path.display());
+        files_compiled += 1;
+        total_lines += c.code.lines().count();
         let wrapped_code = format!("Class {}\n{}\nEnd Class\n", c.name, c.code);
-        let mut ast = parse_source(&wrapped_code)
-            .map_err(|e| anyhow::anyhow!("Failed parsing class {}: {}", c.name, e))?;
+        let mut ast = parse_source_with_defines(&wrapped_code, &defines).map_err(|e| {
+            (
+                1,
+                vec![DiagnosticJson {
+                    id: "VB7C_SYN_003".to_string(),
+                    severity: "error",
+                    file: c.path.display().to_string(),
+                    line: 1,
+                    column: 1,
+                    message: format!("Failed parsing class {}: {}", c.name, e),
+                }],
+                files_compiled,
+                total_lines,
+            )
+        })?;
         combined_declarations.append(&mut ast.declarations);
     }
 
     for f in &project.forms {
-        println!("Reading form module {}: {}", f.name, f.path.display());
+        files_compiled += 1;
+        total_lines += f.code.lines().count();
         let desugared = vb6_project::FRMDesugarer::desugar(f);
-        let mut ast = parse_source(&desugared)
-            .map_err(|e| anyhow::anyhow!("Failed parsing form {}: {}", f.name, e))?;
+        let mut ast = parse_source_with_defines(&desugared, &defines).map_err(|e| {
+            (
+                1,
+                vec![DiagnosticJson {
+                    id: "VB7C_SYN_004".to_string(),
+                    severity: "error",
+                    file: f.path.display().to_string(),
+                    line: 1,
+                    column: 1,
+                    message: format!("Failed parsing form {}: {}", f.name, e),
+                }],
+                files_compiled,
+                total_lines,
+            )
+        })?;
         combined_declarations.append(&mut ast.declarations);
     }
 
-    // Check if Sub Main is already defined
     let has_main = combined_declarations.iter().any(|d| match d {
         vb6_compiler::ast::Declaration::Function(f) => f.name.eq_ignore_ascii_case("Main"),
         _ => false,
     });
 
     if !has_main {
-        let startup_form = if !project.settings.startup.is_empty() && !project.settings.startup.eq_ignore_ascii_case("Sub Main") {
+        let startup_form = if !project.settings.startup.is_empty()
+            && !project.settings.startup.eq_ignore_ascii_case("Sub Main")
+        {
             project.settings.startup.clone()
         } else if let Some(first_form) = project.forms.first() {
             first_form.name.clone()
@@ -232,58 +770,144 @@ fn compile_vbp_project(
         };
 
         if !startup_form.is_empty() {
-            println!("Synthesizing startup entry point for form: {}", startup_form);
             let startup_code = format!(
                 "Public Sub Main()\n    Set {} = New {}\n    {}.Show\n    vb6_do_events\nEnd Sub\n",
                 startup_form, startup_form, startup_form
             );
-            let mut ast = parse_source(&startup_code)
-                .map_err(|e| anyhow::anyhow!("Failed generating startup wrapper: {}", e))?;
+            let mut ast = parse_source_with_defines(&startup_code, &defines).map_err(|e| {
+                (
+                    10,
+                    vec![DiagnosticJson {
+                        id: "VB7C_ICE_001".to_string(),
+                        severity: "error",
+                        file: project_path.display().to_string(),
+                        line: 0,
+                        column: 0,
+                        message: format!("Failed generating startup wrapper: {}", e),
+                    }],
+                    files_compiled,
+                    total_lines,
+                )
+            })?;
             combined_declarations.append(&mut ast.declarations);
         }
     }
 
     if combined_declarations.is_empty() {
-        anyhow::bail!("No modules, classes, or forms found in project.");
+        return Err((
+            2,
+            vec![DiagnosticJson {
+                id: "VB7C_IO_004".to_string(),
+                severity: "error",
+                file: project_path.display().to_string(),
+                line: 0,
+                column: 0,
+                message: "No modules, classes, or forms found in project.".to_string(),
+            }],
+            0,
+            0,
+        ));
     }
 
     let combined_ast = vb6_compiler::ast::SourceFile {
         declarations: combined_declarations,
     };
 
-    println!("Semantic analysis for project...");
     let mut analyzer = SemanticAnalyzer::new();
     if let Err(errors) = analyzer.analyze_file(&combined_ast) {
-        eprintln!("Semantic errors in project:");
-        for err in errors {
-            eprintln!("  - {}", err);
-        }
-        anyhow::bail!("Compilation halted due to semantic errors.");
+        let diags = errors
+            .into_iter()
+            .map(|err| DiagnosticJson {
+                id: "VB7C_SEM_002".to_string(),
+                severity: "error",
+                file: project_path.display().to_string(),
+                line: 1,
+                column: 1,
+                message: err.to_string(),
+            })
+            .collect();
+        return Err((1, diags, files_compiled, total_lines));
     }
 
-    println!("Generating IR for project...");
-    let ir = compile_to_ir(&combined_ast, &project.settings.name);
+    if command_name == "check" {
+        return Ok((files_compiled, total_lines, None));
+    }
 
-    let backend = Backend::new(&args.target);
+    let ir = compile_to_ir_for_target(&combined_ast, &project.settings.name, arch.is_64bit());
+    if args.emit_ir && !is_json {
+        let ir_text = vb6_compiler::ir::IrPrinter::print_module(&ir);
+        println!("\n=== VB7 IR ===\n{}\n==============\n", ir_text);
+    }
+
+    let backend = Backend::new(arch.spec_name());
+    if args.emit_llvm && !is_json {
+        let llvm_ir = backend.emit_llvm_ir(&ir, true);
+        println!("\n=== LLVM IR ===\n{}\n===============\n", llvm_ir);
+    }
+
     let temp_dir = std::env::temp_dir();
-    let temp_obj = temp_dir.join(format!("vb6_proj_{}.obj", std::process::id()));
+    let temp_obj = temp_dir.join(format!("vb7_proj_{}.obj", std::process::id()));
 
     backend
         .compile_to_object(&ir, &temp_obj, true)
-        .map_err(|e| anyhow::anyhow!("Backend failed: {}", e))?;
+        .map_err(|e| {
+            (
+                10,
+                vec![DiagnosticJson {
+                    id: "VB7C_BE_002".to_string(),
+                    severity: "error",
+                    file: project_path.display().to_string(),
+                    line: 0,
+                    column: 0,
+                    message: format!("Backend failed: {}", e),
+                }],
+                files_compiled,
+                total_lines,
+            )
+        })?;
 
-    println!("Linking PE32+ executable...");
-    let linker = Linker::new().map_err(|e| anyhow::anyhow!("Linker error: {}", e))?;
+    let linker = Linker::new().map_err(|e| {
+        (
+            10,
+            vec![DiagnosticJson {
+                id: "VB7C_LNK_003".to_string(),
+                severity: "error",
+                file: project_path.display().to_string(),
+                line: 0,
+                column: 0,
+                message: format!("Linker error: {}", e),
+            }],
+            files_compiled,
+            total_lines,
+        )
+    })?;
+
     let pe_info = linker
-        .link_executable(&[&temp_obj], output_exe)
-        .map_err(|e| anyhow::anyhow!("Linker failed: {}", e))?;
+        .link_executable_for_target(&[&temp_obj], output_exe, arch.triple())
+        .map_err(|e| {
+            (
+                10,
+                vec![DiagnosticJson {
+                    id: "VB7C_LNK_004".to_string(),
+                    severity: "error",
+                    file: project_path.display().to_string(),
+                    line: 0,
+                    column: 0,
+                    message: format!("Linker failed: {}", e),
+                }],
+                files_compiled,
+                total_lines,
+            )
+        })?;
 
     let _ = std::fs::remove_file(&temp_obj);
 
-    println!("\n[SUCCESS] Project successfully compiled: {}", output_exe.display());
-    println!("  Machine:       IMAGE_FILE_MACHINE_AMD64 (0x{:04X})", pe_info.machine);
-    println!("  Format:        PE32+ 64-bit (0x{:04X})", pe_info.magic);
-    println!("  Sections:      {}", pe_info.section_count);
+    if !is_json {
+        println!("\n[SUCCESS] Project successfully compiled ({}): {}", arch.spec_name(), output_exe.display());
+        println!("  Machine:       0x{:04X}", pe_info.machine);
+        println!("  Format:        0x{:04X}", pe_info.magic);
+        println!("  Sections:      {}", pe_info.section_count);
+    }
 
-    Ok(())
+    Ok((files_compiled, total_lines, Some(output_exe.to_path_buf())))
 }

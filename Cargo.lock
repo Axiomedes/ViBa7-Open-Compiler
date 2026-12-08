@@ -379,7 +379,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "vb6-backend"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "vb6-compatibility-tests"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "vb6-backend",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "vb6-compiler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "vb6-linker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "vb6-project"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "serde",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "vb6-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -438,8 +438,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "vb6c"
-version = "0.1.0"
+name = "vb7c"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

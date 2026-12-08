@@ -1,4 +1,4 @@
-//! Backend code generator for VB6 Open Compiler (x64 / PE32+).
+//! Backend code generator for ViBa7 Compiler (`vb7c`) supporting Win32 (PE32) and Win64 (PE32+).
 
 pub mod emitter;
 pub mod toolchain;
@@ -9,6 +9,43 @@ pub use toolchain::{Toolchain, ToolchainError};
 use std::path::Path;
 use thiserror::Error;
 use vb6_compiler::ir::IrModule;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetArch {
+    Win32,
+    Win64,
+}
+
+impl TargetArch {
+    pub fn parse(s: &str) -> Result<Self, BackendError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "win32" | "x86" | "x32" | "i386" | "i686" => Ok(Self::Win32),
+            "win64" | "x64" | "amd64" | "x86_64" | "x86-64" => Ok(Self::Win64),
+            other => Err(BackendError::CodeGen(format!(
+                "Unsupported target architecture '{}'. Expected 'win32'/'x86' or 'win64'/'x64'.",
+                other
+            ))),
+        }
+    }
+
+    pub fn triple(&self) -> &'static str {
+        match self {
+            Self::Win32 => "i686-pc-windows-msvc",
+            Self::Win64 => "x86_64-pc-windows-msvc",
+        }
+    }
+
+    pub fn is_64bit(&self) -> bool {
+        matches!(self, Self::Win64)
+    }
+
+    pub fn spec_name(&self) -> &'static str {
+        match self {
+            Self::Win32 => "win32",
+            Self::Win64 => "win64",
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum BackendError {
@@ -22,16 +59,19 @@ pub enum BackendError {
 
 pub struct Backend {
     target: String,
+    arch: TargetArch,
     emitter: LlvmEmitter,
     toolchain: Option<Toolchain>,
 }
 
 impl Backend {
     pub fn new(target: &str) -> Self {
-        let emitter = LlvmEmitter::new("x86_64-pc-windows-msvc");
+        let arch = TargetArch::parse(target).unwrap_or(TargetArch::Win64);
+        let emitter = LlvmEmitter::new(arch.triple());
         let toolchain = Toolchain::discover().ok();
         Self {
             target: target.to_string(),
+            arch,
             emitter,
             toolchain,
         }
@@ -41,12 +81,16 @@ impl Backend {
         &self.target
     }
 
+    pub fn arch(&self) -> TargetArch {
+        self.arch
+    }
+
     /// Emit textual LLVM IR for an IrModule.
     pub fn emit_llvm_ir(&self, module: &IrModule, emit_main_wrapper: bool) -> String {
         self.emitter.emit_module(module, emit_main_wrapper)
     }
 
-    /// Compile IrModule directly to a native Windows x64 object file (.obj).
+    /// Compile IrModule directly to a native Windows COFF object file (.obj).
     pub fn compile_to_object(
         &self,
         module: &IrModule,
@@ -59,7 +103,7 @@ impl Backend {
             .ok_or(ToolchainError::CompilerNotFound)?;
 
         let llvm_ir = self.emit_llvm_ir(module, emit_main_wrapper);
-        toolchain.compile_llvm_ir_to_obj(&llvm_ir, output_obj)?;
+        toolchain.compile_llvm_ir_to_obj_for_target(&llvm_ir, self.arch.triple(), output_obj)?;
         Ok(())
     }
 

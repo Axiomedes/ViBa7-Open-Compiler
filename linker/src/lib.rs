@@ -25,12 +25,14 @@ pub enum LinkerError {
 pub struct Linker {
     clang_path: PathBuf,
     include_paths: Vec<PathBuf>,
-    lib_paths: Vec<PathBuf>,
+    lib_paths_x64: Vec<PathBuf>,
+    lib_paths_x86: Vec<PathBuf>,
 }
 
-fn discover_windows_toolchain() -> (Vec<PathBuf>, Vec<PathBuf>) {
+fn discover_windows_toolchain_for_arch(is_64bit: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut includes = Vec::new();
     let mut libs = Vec::new();
+    let arch_sub = if is_64bit { "x64" } else { "x86" };
 
     // 1. MSVC Tools
     let vs_roots = [
@@ -49,7 +51,7 @@ fn discover_windows_toolchain() -> (Vec<PathBuf>, Vec<PathBuf>) {
                             ver_paths.sort();
                             if let Some(newest) = ver_paths.last() {
                                 let inc = newest.join("include");
-                                let lib = newest.join(r"lib\x64");
+                                let lib = newest.join("lib").join(arch_sub);
                                 if inc.exists() {
                                     includes.push(inc);
                                 }
@@ -84,7 +86,7 @@ fn discover_windows_toolchain() -> (Vec<PathBuf>, Vec<PathBuf>) {
                 }
                 let ver_name = newest.file_name().unwrap_or_default();
                 let lib_base = Path::new(root).join("Lib").join(ver_name);
-                for sub in &[r"ucrt\x64", r"um\x64"] {
+                for sub in &[format!(r"ucrt\{}", arch_sub), format!(r"um\{}", arch_sub)] {
                     let p = lib_base.join(sub);
                     if p.exists() {
                         libs.push(p);
@@ -128,12 +130,14 @@ impl Linker {
         }
 
         let clang_path = found_clang.ok_or(LinkerError::LinkerNotFound)?;
-        let (include_paths, lib_paths) = discover_windows_toolchain();
+        let (include_paths, lib_paths_x64) = discover_windows_toolchain_for_arch(true);
+        let (_, lib_paths_x86) = discover_windows_toolchain_for_arch(false);
 
         Ok(Self {
             clang_path,
             include_paths,
-            lib_paths,
+            lib_paths_x64,
+            lib_paths_x86,
         })
     }
 
@@ -143,6 +147,23 @@ impl Linker {
         obj_files: &[&Path],
         output_exe: &Path,
     ) -> Result<PeInfo, LinkerError> {
+        self.link_executable_for_target(obj_files, output_exe, "x86_64-pc-windows-msvc")
+    }
+
+    /// Link one or more object files into a native Windows PE32 (x86) or PE32+ (x64) executable.
+    pub fn link_executable_for_target(
+        &self,
+        obj_files: &[&Path],
+        output_exe: &Path,
+        target_triple: &str,
+    ) -> Result<PeInfo, LinkerError> {
+        let is_64bit = !target_triple.starts_with("i686") && !target_triple.starts_with("i386");
+        let lib_paths = if is_64bit {
+            &self.lib_paths_x64
+        } else {
+            &self.lib_paths_x86
+        };
+
         // Compile the embedded standalone C runtime
         let count = LINKER_COUNTER.fetch_add(1, Ordering::Relaxed);
         let time = std::time::SystemTime::now()
@@ -150,15 +171,15 @@ impl Linker {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let temp_dir = std::env::temp_dir();
-        let runtime_c = temp_dir.join(format!("vb6_rt_{}_{}_{}.c", std::process::id(), time, count));
-        let runtime_obj = temp_dir.join(format!("vb6_rt_{}_{}_{}.obj", std::process::id(), time, count));
+        let runtime_c = temp_dir.join(format!("vb7_rt_{}_{}_{}.c", std::process::id(), time, count));
+        let runtime_obj = temp_dir.join(format!("vb7_rt_{}_{}_{}.obj", std::process::id(), time, count));
 
         std::fs::write(&runtime_c, vb6_runtime::get_runtime_c_source())?;
 
         let mut compile_cmd = Command::new(&self.clang_path);
         compile_cmd
             .arg("-target")
-            .arg("x86_64-pc-windows-msvc")
+            .arg(target_triple)
             .arg("-Wno-override-module");
 
         for inc in &self.include_paths {
@@ -185,7 +206,7 @@ impl Linker {
 
         // Link with Clang (driver mode invokes lld-link with MSVC libraries)
         let mut cmd = Command::new(&self.clang_path);
-        cmd.arg("-target").arg("x86_64-pc-windows-msvc");
+        cmd.arg("-target").arg(target_triple);
         cmd.arg("-Wno-override-module");
 
         for obj in obj_files {
@@ -193,7 +214,7 @@ impl Linker {
         }
         cmd.arg(&runtime_obj);
 
-        for lib in &self.lib_paths {
+        for lib in lib_paths {
             cmd.arg(format!("-L{}", lib.display()));
         }
 

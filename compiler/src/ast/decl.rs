@@ -15,6 +15,7 @@ pub enum Declaration {
     Enum(EnumDeclaration),
     Class(ClassDeclaration),
     Event(EventDeclaration),
+    Declare(DeclareDeclaration),
     Comment(String),
 }
 
@@ -122,5 +123,18 @@ pub struct ClassDeclaration {
     pub name: String,
     pub visibility: Visibility,
     pub declarations: Vec<Declaration>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeclareDeclaration {
+    pub visibility: Visibility,
+    pub is_ptr_safe: bool,
+    pub is_sub: bool,
+    pub name: String,
+    pub lib: String,
+    pub alias: Option<String>,
+    pub params: Vec<Parameter>,
+    pub return_type: Option<TypeSpec>,
     pub span: Span,
 }

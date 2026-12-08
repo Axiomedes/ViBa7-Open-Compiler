@@ -12,9 +12,20 @@ pub struct IrGlobal {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IrExternal {
+    pub name: String,
+    pub lib: String,
+    pub alias: String,
+    pub params: Vec<IrParam>,
+    pub return_type: Option<VbType>,
+    pub is_ptr_safe: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IrModule {
     pub name: String,
     pub globals: Vec<IrGlobal>,
+    pub externals: Vec<IrExternal>,
     pub functions: Vec<IrFunction>,
     pub udt_layouts: std::collections::HashMap<String, crate::types::UdtLayout>,
     pub class_layouts: std::collections::HashMap<String, crate::types::ClassLayout>,
@@ -271,5 +282,10 @@ pub enum IrInstruction {
     /// Decrement reference count of object (and free if 0): `RELEASE %obj`
     Release {
         object: Operand,
+    },
+    /// Take native function pointer of a Sub/Function (AddressOf): `%dest = ADDRESS_OF "FuncName"`
+    AddressOf {
+        dest: usize,
+        func_name: String,
     },
 }

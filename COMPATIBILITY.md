@@ -78,5 +78,5 @@ Para validar la compatibilidad absoluta, se implementa una infraestructura de pr
 2. **Procedimiento de verificación**:
    - Se compila y ejecuta el test con el compilador de referencia **VB6 SP6** (`VB6.EXE`).
    - Se captura la salida estándar, salida de error, código de salida y archivos generados.
-   - Se compila y ejecuta el mismo caso de prueba con **`vb6c`** en x64.
+   - Se compila y ejecuta el mismo caso de prueba con **`vb7c`** en Win32 y Win64.
    - Un script de comparación automática valida que la salida observable sea idéntica.

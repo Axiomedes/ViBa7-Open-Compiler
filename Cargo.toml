@@ -15,7 +15,7 @@ version = "0.2.0"
 edition = "2021"
 authors = ["ViBa7 / VB6 Open Compiler Contributors"]
 license = "GPL-3.0-or-later"
-repository = "https://github.com/Axiomedes/VB6-x64-Open-Compiler"
+repository = "https://github.com/Axiomedes/ViBa7-Open-Compiler"
 
 [workspace.dependencies]
 thiserror = "2.0"

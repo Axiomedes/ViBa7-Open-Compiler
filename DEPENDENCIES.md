@@ -1,6 +1,6 @@
 # Gestión de Dependencias (DEPENDENCIES.md)
 
-Este documento detalla la cadena de herramientas (*toolchain*), dependencias externas, bibliotecas del sistema y estrategias de enlace para el compilador **VB6 Open Compiler x64** y su runtime **VB6Runtime-x64**.
+Este documento detalla la cadena de herramientas (*toolchain*), dependencias externas, bibliotecas del sistema y estrategias de enlace para el compilador **ViBa7 Dual-Target Compiler (`vb7c`)** y su runtime dual-arch.
 
 ---
 
@@ -10,7 +10,7 @@ El compilador está diseñado para construirse de manera reproducible en Windows
 
 | Herramienta | Versión mínima | Versión detectada en el entorno | Propósito |
 | :--- | :--- | :--- | :--- |
-| **Rust / Cargo** | 1.80+ (Edición 2021/2024) | `rustc 1.99.0` / `cargo 1.99.0` | Lenguaje principal del compilador (`vb6c`), frontend, AST, semántica, IR y CLI |
+| **Rust / Cargo** | 1.80+ (Edición 2021/2024) | `rustc 1.99.0` / `cargo 1.99.0` | Lenguaje principal del compilador (`vb7c`), preprocesador, frontend, AST, semántica, IR y CLI |
 | **MSVC C/C++** | MSVC v143+ (VS 2022/2026) | `MSVC 14.50.35717` | Compilación del runtime nativo, ABI de Windows x64, SEH y soporte COM |
 | **Windows SDK** | 10.0.19041+ | `10.0.26100.0` | Cabeceras Win32 (`windows.h`, `oleauto.h`), bibliotecas de importación (`kernel32.lib`, `user32.lib`, `ole32.lib`, `oleaut32.lib`) |
 | **Enlazador (Linker)** | MSVC `link.exe` / `lld-link` | `link.exe` (MSVC Build Tools) | Generación final de ejecutables PE32+ (x86-64) y bibliotecas dinámicas |
@@ -30,7 +30,7 @@ El proyecto utiliza dependencias del ecosistema Rust seleccionadas por su madure
 - **`encoding_rs`** (`0.8`): Soporte robusto para la decodificación de archivos VB6 codificados en ANSI/Windows-1252 a UTF-8/UTF-16.
 
 ### 2.2. CLI y Diagnósticos
-- **`clap`** (`4.5+`, con soporte `derive`): Parser de argumentos de línea de comandos para el ejecutable `vb6c`.
+- **`clap`** (`4.5+`, con soporte `derive`): Parser de argumentos de línea de comandos para el ejecutable `vb7c`.
 - **`ariadne`** (`0.4+`): Generación de mensajes de error y diagnósticos con resaltado de código fuente, posición de columnas e indicaciones contextuales de alta legibilidad.
 - **`colored`** (`2.1+`): Formateo de salida en consola interactiva.
 

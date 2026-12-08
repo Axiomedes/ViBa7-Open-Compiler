@@ -1,4 +1,4 @@
-# Política de Seguridad - VB6 Open Compiler x64
+# Política de Seguridad - ViBa7 Open Compiler (`vb7c`)
 
 ## Reporte de Vulnerabilidades
 
@@ -10,5 +10,5 @@ La seguridad de las aplicaciones generadas por el compilador y de la cadena de h
 
 ## Alcance de Seguridad
 
-- **Compilador (`vb6c`)**: Debe validar de manera segura los archivos de entrada (.vbp, .frm, .bas, .cls, .frx) evitando ataques de deserialización o desbordamientos al parsear recursos binarios.
+- **Compilador (`vb7c`)**: Debe validar de manera segura los archivos de entrada (.vbp, .frm, .bas, .cls, .frx) evitando ataques de deserialización o desbordamientos al parsear recursos binarios.
 - **Runtime (`VB6Runtime-x64`)**: Debe implementar salvaguardas modernas de memoria en x64 (compatibilidad con ASLR, DEP/NX, control de límites en arrays seguros y manejo protegido de punteros COM/BSTR).

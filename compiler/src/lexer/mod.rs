@@ -44,6 +44,9 @@ pub enum TokenKind {
     Lib,
     Alias,
     AddressOf,
+    Event,
+    RaiseEvent,
+    WithEvents,
 
     // Flow control
     If,
@@ -121,6 +124,7 @@ pub enum TokenKind {
     Dot,
     Colon,
     Semicolon,
+    Hash, // # file number prefix
 
     // Structure
     Newline,
@@ -241,30 +245,71 @@ impl<'a> Lexer<'a> {
                 continue;
             }
 
-            // Date Literals: #...#
+            // Date Literals (#...#) vs File Number prefix (#1, #fn)
             if ch == '#' {
-                self.advance();
-                let mut date_str = String::new();
-                let mut closed = false;
-                while let Some(c) = self.peek() {
-                    if c == '#' {
-                        self.advance();
-                        closed = true;
+                // Scan ahead on the same line to check if this is a Date/Time literal (#YYYY-MM-DD#, #12/31/2025#, #10:30:00#, #Jan 1, 2000#)
+                let mut scan_idx = self.pos + 1;
+                let mut closing_idx = None;
+                let mut has_date_sep = false;
+                let mut has_alpha = false;
+                let mut has_disallowed = false;
+                while scan_idx < self.chars.len() {
+                    let sc = self.chars[scan_idx];
+                    if sc == '\n' || sc == '\r' {
                         break;
-                    } else if c == '\n' || c == '\r' {
+                    }
+                    if sc == '#' {
+                        closing_idx = Some(scan_idx);
                         break;
-                    } else {
+                    }
+                    if sc == '/' || sc == '-' || sc == ':' {
+                        has_date_sep = true;
+                    } else if sc.is_ascii_alphabetic() {
+                        has_alpha = true;
+                    } else if sc == '"' || sc == ';' || sc == '(' || sc == ')' || sc == '=' {
+                        has_disallowed = true;
+                    }
+                    scan_idx += 1;
+                }
+
+                let is_date_literal = if let Some(end_idx) = closing_idx {
+                    let after_ok = self
+                        .chars
+                        .get(end_idx + 1)
+                        .map(|next_c| !next_c.is_ascii_alphanumeric() && *next_c != '_')
+                        .unwrap_or(true);
+                    let non_empty = end_idx > self.pos + 1;
+                    let starts_alpha = self
+                        .chars
+                        .get(self.pos + 1)
+                        .map(|c| c.is_ascii_alphabetic())
+                        .unwrap_or(false);
+                    non_empty && !has_disallowed && after_ok && (has_date_sep || (starts_alpha && has_alpha))
+                } else {
+                    false
+                };
+
+                self.advance(); // consume opening '#'
+                if is_date_literal {
+                    let mut date_str = String::new();
+                    while let Some(c) = self.peek() {
+                        if c == '#' {
+                            self.advance();
+                            break;
+                        }
                         date_str.push(c);
                         self.advance();
                     }
+                    tokens.push(Token {
+                        kind: TokenKind::DateLiteral(date_str),
+                        span: Span::new(start_line, start_col, self.line, self.col),
+                    });
+                } else {
+                    tokens.push(Token {
+                        kind: TokenKind::Hash,
+                        span: Span::new(start_line, start_col, self.line, self.col),
+                    });
                 }
-                if !closed {
-                    return Err(LexerError::UnterminatedDate(start_line, start_col));
-                }
-                tokens.push(Token {
-                    kind: TokenKind::DateLiteral(date_str),
-                    span: Span::new(start_line, start_col, self.line, self.col),
-                });
                 continue;
             }
 
@@ -521,6 +566,9 @@ impl<'a> Lexer<'a> {
                     "LIB" => TokenKind::Lib,
                     "ALIAS" => TokenKind::Alias,
                     "ADDRESSOF" => TokenKind::AddressOf,
+                    "EVENT" => TokenKind::Event,
+                    "RAISEEVENT" => TokenKind::RaiseEvent,
+                    "WITHEVENTS" => TokenKind::WithEvents,
                     "IF" => TokenKind::If,
                     "THEN" => TokenKind::Then,
                     "ELSE" => TokenKind::Else,

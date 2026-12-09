@@ -57,6 +57,8 @@ pub struct AstToIrLowering {
     pub current_class: Option<String>,
     pub with_stack: Vec<WithContext>,
     pub declared_locals: Vec<(String, VbType)>,
+    module_subs: HashMap<String, String>,
+    withevents_vars: HashMap<String, String>,
 }
 
 impl Default for AstToIrLowering {
@@ -95,6 +97,8 @@ impl AstToIrLowering {
             current_class: None,
             with_stack: Vec::new(),
             declared_locals: Vec::new(),
+            module_subs: HashMap::new(),
+            withevents_vars: HashMap::new(),
         }
     }
 
@@ -189,6 +193,389 @@ impl AstToIrLowering {
             Operand::Temp(dest)
         } else {
             op
+        }
+    }
+
+    fn emit_withevents_subscribe(&mut self, var_name: &str, obj_op: Operand, target_cls: &str) {
+        let var_upper = var_name.to_ascii_uppercase();
+        let (is_class_scope, owner_cls, is_we) = if let Some(ref cur_cls) = self.current_class {
+            let k = format!("CLS::{}::{}", cur_cls.to_ascii_uppercase(), var_upper);
+            if self.withevents_vars.contains_key(&k) {
+                (true, Some(cur_cls.clone()), true)
+            } else if self.withevents_vars.contains_key(&format!("MOD::{}", var_upper)) {
+                (false, None, true)
+            } else {
+                (false, None, false)
+            }
+        } else if self.withevents_vars.contains_key(&format!("MOD::{}", var_upper)) {
+            (false, None, true)
+        } else {
+            (false, None, false)
+        };
+        if !is_we {
+            return;
+        }
+        let events: Vec<crate::types::ClassEvent> = self
+            .class_layouts
+            .get(&target_cls.to_ascii_uppercase())
+            .map(|l| l.events.values().cloned().collect())
+            .unwrap_or_default();
+        for ev in events {
+            let handler_base = format!("{}_{}", var_name, ev.name);
+            let handler_fn = if is_class_scope {
+                let owner = owner_cls.as_ref().unwrap();
+                self.class_layouts
+                    .get(&owner.to_ascii_uppercase())
+                    .and_then(|l| l.find_method(&handler_base).map(|m| m.mangled_name.clone()))
+            } else {
+                self.module_subs
+                    .get(&handler_base.to_ascii_uppercase())
+                    .cloned()
+                    .or_else(|| self.functions.get(&handler_base.to_ascii_uppercase()).map(|(n, _)| n.clone()))
+            };
+            if let Some(mangled_handler) = handler_fn {
+                let recv_op = if is_class_scope {
+                    let t = self.next_temp();
+                    self.temp_types.insert(t, VbType::Object);
+                    self.emit(IrInstruction::Load {
+                        dest: t,
+                        src: Operand::Local("this".to_string()),
+                    });
+                    Operand::Temp(t)
+                } else {
+                    Operand::Constant(IrConstant::Null)
+                };
+                self.emit(IrInstruction::EventSubscribe {
+                    sender: obj_op.clone(),
+                    event_name: ev.name.clone(),
+                    receiver: recv_op,
+                    handler_name: mangled_handler,
+                });
+            }
+        }
+    }
+
+    fn emit_collection_or_propbag_call(
+        &mut self,
+        base_op: Operand,
+        cls_name: &str,
+        method_name: &str,
+        args: Vec<Operand>,
+        dest: Option<usize>,
+    ) -> bool {
+        if cls_name.eq_ignore_ascii_case("Collection") {
+            match method_name.to_ascii_uppercase().as_str() {
+                "ADD" => {
+                    let item_v = args
+                        .first()
+                        .map(|a| self.coerce_to_variant(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    let key_v = args
+                        .get(1)
+                        .map(|a| self.coerce_to_string(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    let before_v = args
+                        .get(2)
+                        .map(|a| self.coerce_to_variant(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    let after_v = args
+                        .get(3)
+                        .map(|a| self.coerce_to_variant(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_collection_add".to_string(),
+                        args: vec![base_op, item_v, key_v, before_v, after_v],
+                        return_type: None,
+                    });
+                    return true;
+                }
+                "ITEM" => {
+                    let idx_v = args
+                        .first()
+                        .map(|a| self.coerce_to_variant(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    if let Some(d) = dest {
+                        self.temp_types.insert(d, VbType::Variant);
+                    }
+                    self.emit(IrInstruction::Call {
+                        dest,
+                        name: "vb6_collection_item".to_string(),
+                        args: vec![base_op, idx_v],
+                        return_type: Some(VbType::Variant),
+                    });
+                    return true;
+                }
+                "COUNT" => {
+                    if let Some(d) = dest {
+                        self.temp_types.insert(d, VbType::Long);
+                    }
+                    self.emit(IrInstruction::Call {
+                        dest,
+                        name: "vb6_collection_count".to_string(),
+                        args: vec![base_op],
+                        return_type: Some(VbType::Long),
+                    });
+                    return true;
+                }
+                "REMOVE" => {
+                    let idx_v = args
+                        .first()
+                        .map(|a| self.coerce_to_variant(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_collection_remove".to_string(),
+                        args: vec![base_op, idx_v],
+                        return_type: None,
+                    });
+                    return true;
+                }
+                _ => {}
+            }
+        } else if cls_name.eq_ignore_ascii_case("PropertyBag") {
+            match method_name.to_ascii_uppercase().as_str() {
+                "WRITEPROPERTY" => {
+                    let name_op = args
+                        .first()
+                        .map(|a| self.coerce_to_string(a.clone()))
+                        .unwrap_or_else(|| Operand::Constant(IrConstant::String(String::new())));
+                    let val_v = args
+                        .get(1)
+                        .map(|a| self.coerce_to_variant(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_propbag_write".to_string(),
+                        args: vec![base_op, name_op, val_v],
+                        return_type: None,
+                    });
+                    return true;
+                }
+                "READPROPERTY" => {
+                    let name_op = args
+                        .first()
+                        .map(|a| self.coerce_to_string(a.clone()))
+                        .unwrap_or_else(|| Operand::Constant(IrConstant::String(String::new())));
+                    let def_v = args
+                        .get(1)
+                        .map(|a| self.coerce_to_variant(a.clone()))
+                        .unwrap_or(Operand::Constant(IrConstant::Null));
+                    if let Some(d) = dest {
+                        self.temp_types.insert(d, VbType::Variant);
+                    }
+                    self.emit(IrInstruction::Call {
+                        dest,
+                        name: "vb6_propbag_read".to_string(),
+                        args: vec![base_op, name_op, def_v],
+                        return_type: Some(VbType::Variant),
+                    });
+                    return true;
+                }
+                _ => {}
+            }
+        } else if cls_name.eq_ignore_ascii_case("ListBox") || cls_name.eq_ignore_ascii_case("ComboBox") {
+            let is_combo = if cls_name.eq_ignore_ascii_case("ComboBox") { 1 } else { 0 };
+            let is_combo_op = Operand::Constant(IrConstant::Int(is_combo, VbType::Long));
+            match method_name.to_ascii_uppercase().as_str() {
+                "ADDITEM" => {
+                    let item_op = args
+                        .first()
+                        .map(|a| self.coerce_to_string(a.clone()))
+                        .unwrap_or_else(|| Operand::Constant(IrConstant::String(String::new())));
+                    let idx_op = args
+                        .get(1)
+                        .cloned()
+                        .unwrap_or(Operand::Constant(IrConstant::Int(-1, VbType::Long)));
+                    let new_idx = self.next_temp();
+                    self.temp_types.insert(new_idx, VbType::Long);
+                    self.emit(IrInstruction::Call {
+                        dest: Some(new_idx),
+                        name: "vb6_liststore_add".to_string(),
+                        args: vec![base_op.clone(), is_combo_op, item_op, idx_op],
+                        return_type: Some(VbType::Long),
+                    });
+                    if let Some((ni_off, ni_ty)) = self
+                        .class_layouts
+                        .get(&cls_name.to_ascii_uppercase())
+                        .and_then(|l| l.find_field("NewIndex").map(|f| (f.offset, f.vb_type.clone())))
+                    {
+                        self.emit(IrInstruction::SetMember {
+                            base: base_op,
+                            offset: ni_off,
+                            value: Operand::Temp(new_idx),
+                            member_type: ni_ty,
+                        });
+                    }
+                    return true;
+                }
+                "REMOVEITEM" => {
+                    let idx_op = args
+                        .first()
+                        .cloned()
+                        .unwrap_or(Operand::Constant(IrConstant::Int(0, VbType::Long)));
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_liststore_remove".to_string(),
+                        args: vec![base_op, is_combo_op, idx_op],
+                        return_type: None,
+                    });
+                    return true;
+                }
+                "CLEAR" => {
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_liststore_clear".to_string(),
+                        args: vec![base_op, is_combo_op],
+                        return_type: None,
+                    });
+                    return true;
+                }
+                "LISTCOUNT" => {
+                    if let Some(d) = dest {
+                        self.temp_types.insert(d, VbType::Long);
+                    }
+                    self.emit(IrInstruction::Call {
+                        dest,
+                        name: "vb6_liststore_count".to_string(),
+                        args: vec![base_op, is_combo_op],
+                        return_type: Some(VbType::Long),
+                    });
+                    return true;
+                }
+                "LIST" => {
+                    let idx_op = args
+                        .first()
+                        .cloned()
+                        .unwrap_or(Operand::Constant(IrConstant::Int(0, VbType::Long)));
+                    if let Some(d) = dest {
+                        self.temp_types.insert(d, VbType::String);
+                    }
+                    self.emit(IrInstruction::Call {
+                        dest,
+                        name: "vb6_liststore_get".to_string(),
+                        args: vec![base_op, is_combo_op, idx_op],
+                        return_type: Some(VbType::String),
+                    });
+                    return true;
+                }
+                "LISTINDEX" => {
+                    if let Some(d) = dest {
+                        self.temp_types.insert(d, VbType::Long);
+                    }
+                    self.emit(IrInstruction::Call {
+                        dest,
+                        name: "vb6_liststore_get_index".to_string(),
+                        args: vec![base_op, is_combo_op],
+                        return_type: Some(VbType::Long),
+                    });
+                    return true;
+                }
+                "TEXT" => {
+                    if let Some(d) = dest {
+                        self.temp_types.insert(d, VbType::String);
+                    }
+                    self.emit(IrInstruction::Call {
+                        dest,
+                        name: "vb6_liststore_get_text".to_string(),
+                        args: vec![base_op, is_combo_op],
+                        return_type: Some(VbType::String),
+                    });
+                    return true;
+                }
+                "SETFOCUS" | "REFRESH" => return true,
+                _ => {}
+            }
+        } else if matches!(
+            cls_name.to_ascii_uppercase().as_str(),
+            "COMMANDBUTTON"
+                | "TEXTBOX"
+                | "LABEL"
+                | "CHECKBOX"
+                | "OPTIONBUTTON"
+                | "FRAME"
+                | "PICTUREBOX"
+                | "HSCROLLBAR"
+                | "VSCROLLBAR"
+                | "SHAPE"
+                | "LINE"
+        ) && matches!(method_name.to_ascii_uppercase().as_str(), "SETFOCUS" | "REFRESH" | "CLS")
+        {
+            return true;
+        }
+        false
+    }
+
+    fn lower_assign_to_target_expr(&mut self, target: &Expression, val_op: Operand) {
+        let val_ty = self.infer_operand_type(&val_op);
+        if let Expression::Variable(vname) = target {
+            if let Some(cls_name) = self.current_class.clone() {
+                if !self.local_vars.contains_key(&vname.to_ascii_uppercase()) {
+                    if let Some((f_offset, f_type)) = self
+                        .class_layouts
+                        .get(&cls_name.to_ascii_uppercase())
+                        .and_then(|l| l.find_field(vname).map(|f| (f.offset, f.vb_type.clone())))
+                    {
+                        let final_op = if f_type != val_ty && f_type != VbType::Unknown && val_ty.can_coerce_to(&f_type) {
+                            let c = self.next_temp();
+                            self.temp_types.insert(c, f_type.clone());
+                            self.emit(IrInstruction::Coerce {
+                                dest: c,
+                                src: val_op,
+                                from_type: val_ty,
+                                to_type: f_type.clone(),
+                            });
+                            Operand::Temp(c)
+                        } else {
+                            val_op
+                        };
+                        let this_temp = self.next_temp();
+                        self.temp_types.insert(this_temp, VbType::Class(cls_name));
+                        self.emit(IrInstruction::Load {
+                            dest: this_temp,
+                            src: Operand::Local("this".to_string()),
+                        });
+                        self.emit(IrInstruction::SetMember {
+                            base: Operand::Temp(this_temp),
+                            offset: f_offset,
+                            value: final_op,
+                            member_type: f_type,
+                        });
+                        return;
+                    }
+                }
+            }
+            let key = vname.to_ascii_uppercase();
+            if !self.local_vars.contains_key(&key)
+                && !self.static_vars.contains_key(&key)
+                && !self.module_globals.contains_key(&key)
+            {
+                self.local_vars.insert(key, (vname.clone(), VbType::Variant));
+                let alloc_t = self.next_temp();
+                self.emit(IrInstruction::AllocLocal {
+                    dest: alloc_t,
+                    name: vname.clone(),
+                    vb_type: VbType::Variant,
+                });
+            }
+            let (dest_op, dest_ty) = self.resolve_variable(vname);
+            let final_op = if dest_ty != val_ty && dest_ty != VbType::Unknown && val_ty.can_coerce_to(&dest_ty) {
+                let c = self.next_temp();
+                self.temp_types.insert(c, dest_ty.clone());
+                self.emit(IrInstruction::Coerce {
+                    dest: c,
+                    src: val_op,
+                    from_type: val_ty,
+                    to_type: dest_ty,
+                });
+                Operand::Temp(c)
+            } else {
+                val_op
+            };
+            self.emit(IrInstruction::Store {
+                dest: dest_op,
+                src: final_op,
+            });
         }
     }
 
@@ -346,6 +733,8 @@ impl AstToIrLowering {
         self.externals_list.clear();
         self.external_map.clear();
         self.functions.clear();
+        self.module_subs.clear();
+        self.withevents_vars.clear();
         self.udt_layouts.clear();
         self.enum_defs.clear();
         self.enum_constants.clear();
@@ -380,6 +769,14 @@ impl AstToIrLowering {
                                 .unwrap_or(VbType::Variant);
                             if var.dimensions.is_some() {
                                 f_type = VbType::Array(Box::new(f_type));
+                            }
+                            if var.is_with_events {
+                                if let VbType::Class(ref target_cls) = f_type {
+                                    self.withevents_vars.insert(
+                                        format!("CLS::{}::{}", c.name.to_ascii_uppercase(), var.name.to_ascii_uppercase()),
+                                        target_cls.clone(),
+                                    );
+                                }
                             }
                             raw_fields.push((var.name.clone(), f_type, mv.visibility == Visibility::Public));
                         }
@@ -444,6 +841,20 @@ impl AstToIrLowering {
                                 PropertyKind::Set => entry.has_set = true,
                             }
                         }
+                        Declaration::Event(ev) => {
+                            let param_types = ev.params.iter().map(|p| {
+                                p.param_type.as_ref().map(|ts| self.resolve_type_spec(ts)).unwrap_or(VbType::Variant)
+                            }).collect();
+                            let param_by_val = ev.params.iter().map(|p| p.is_by_val).collect();
+                            layout.events.insert(
+                                ev.name.to_ascii_uppercase(),
+                                crate::types::ClassEvent {
+                                    name: ev.name.clone(),
+                                    param_types,
+                                    param_by_val,
+                                },
+                            );
+                        }
                         _ => {}
                     }
                 }
@@ -497,6 +908,14 @@ impl AstToIrLowering {
                         }
                         let is_public = v.visibility == Visibility::Public;
                         let key = var.name.to_ascii_uppercase();
+                        if var.is_with_events {
+                            if let VbType::Class(ref target_cls) = vb_type {
+                                self.withevents_vars.insert(
+                                    format!("MOD::{}", key),
+                                    target_cls.clone(),
+                                );
+                            }
+                        }
                         self.module_globals.insert(key, (var.name.clone(), vb_type.clone()));
                         self.globals_list.push(IrGlobal {
                             name: var.name.clone(),
@@ -505,6 +924,9 @@ impl AstToIrLowering {
                             initial_value: None,
                         });
                     }
+                }
+                Declaration::Sub(s) => {
+                    self.module_subs.insert(s.name.to_ascii_uppercase(), s.name.clone());
                 }
                 Declaration::Function(f) => {
                     let ret_ty = f
@@ -579,6 +1001,13 @@ impl AstToIrLowering {
             ("vb6_control_create_option", VbType::LongLong),
             ("vb6_control_create_frame", VbType::LongLong),
             ("vb6_control_create_timer", VbType::LongLong),
+            ("vb6_control_create_listbox", VbType::LongLong),
+            ("vb6_control_create_combobox", VbType::LongLong),
+            ("vb6_control_create_picturebox", VbType::LongLong),
+            ("vb6_control_create_scrollbar", VbType::LongLong),
+            ("vb6_menu_create_bar", VbType::LongLong),
+            ("vb6_menu_create_popup", VbType::LongLong),
+            ("vb6_menu_append_item", VbType::LongLong),
             ("vb6_control_get_text", VbType::String),
             ("vb6_control_get_value", VbType::Long),
         ];
@@ -1201,28 +1630,6 @@ impl AstToIrLowering {
                     }
                     VarDeclKind::ReDim | VarDeclKind::ReDimPreserve => {
                         for v in variables {
-                            let (_prev_target_op, target_ty) = self.resolve_variable(&v.name);
-                            let elem_type = if let Some(ts) = &v.type_spec {
-                                self.resolve_type_spec(ts)
-                            } else {
-                                match &target_ty {
-                                    VbType::Array(elem) => (**elem).clone(),
-                                    _ => VbType::Long,
-                                }
-                            };
-
-                            let key = v.name.to_ascii_uppercase();
-                            let full_arr_ty = VbType::Array(Box::new(elem_type.clone()));
-                            if !self.local_vars.contains_key(&key) && !self.module_globals.contains_key(&key) {
-                                self.local_vars.insert(key.clone(), (v.name.clone(), full_arr_ty.clone()));
-                                let alloc_temp = self.next_temp();
-                                self.emit(IrInstruction::AllocLocal {
-                                    dest: alloc_temp,
-                                    name: v.name.clone(),
-                                    vb_type: full_arr_ty,
-                                });
-                            }
-
                             let mut bounds = Vec::new();
                             if let Some(dims) = &v.dimensions {
                                 for dim in dims {
@@ -1235,6 +1642,81 @@ impl AstToIrLowering {
                                     bounds.push((lower_op, upper_op));
                                 }
                             }
+                            let preserve = matches!(kind, VarDeclKind::ReDimPreserve);
+
+                            let key = v.name.to_ascii_uppercase();
+                            let class_field_arr = if !self.local_vars.contains_key(&key) {
+                                self.current_class.clone().and_then(|cls| {
+                                    self.class_layouts
+                                        .get(&cls.to_ascii_uppercase())
+                                        .and_then(|l| l.find_field(&v.name).map(|f| (cls, f.offset, f.vb_type.clone())))
+                                })
+                            } else {
+                                None
+                            };
+
+                            if let Some((cls_name, f_offset, f_type)) = class_field_arr {
+                                let elem_type = if let Some(ts) = &v.type_spec {
+                                    self.resolve_type_spec(ts)
+                                } else {
+                                    match &f_type {
+                                        VbType::Array(elem) => (**elem).clone(),
+                                        _ => VbType::Long,
+                                    }
+                                };
+                                let this_temp = self.next_temp();
+                                self.temp_types.insert(this_temp, VbType::Class(cls_name));
+                                self.emit(IrInstruction::Load {
+                                    dest: this_temp,
+                                    src: Operand::Local("this".to_string()),
+                                });
+                                let cur_arr = self.next_temp();
+                                self.temp_types.insert(cur_arr, f_type.clone());
+                                self.emit(IrInstruction::GetMember {
+                                    dest: cur_arr,
+                                    base: Operand::Temp(this_temp),
+                                    offset: f_offset,
+                                    member_type: f_type.clone(),
+                                });
+                                let redim_dest = self.next_temp();
+                                self.temp_types.insert(redim_dest, f_type.clone());
+                                self.emit(IrInstruction::ArrayReDim {
+                                    dest: redim_dest,
+                                    array: Operand::Temp(cur_arr),
+                                    dims: bounds.len(),
+                                    bounds,
+                                    elem_type,
+                                    preserve,
+                                });
+                                self.emit(IrInstruction::SetMember {
+                                    base: Operand::Temp(this_temp),
+                                    offset: f_offset,
+                                    value: Operand::Temp(redim_dest),
+                                    member_type: f_type,
+                                });
+                                continue;
+                            }
+
+                            let (_prev_target_op, target_ty) = self.resolve_variable(&v.name);
+                            let elem_type = if let Some(ts) = &v.type_spec {
+                                self.resolve_type_spec(ts)
+                            } else {
+                                match &target_ty {
+                                    VbType::Array(elem) => (**elem).clone(),
+                                    _ => VbType::Long,
+                                }
+                            };
+
+                            let full_arr_ty = VbType::Array(Box::new(elem_type.clone()));
+                            if !self.local_vars.contains_key(&key) && !self.module_globals.contains_key(&key) {
+                                self.local_vars.insert(key.clone(), (v.name.clone(), full_arr_ty.clone()));
+                                let alloc_temp = self.next_temp();
+                                self.emit(IrInstruction::AllocLocal {
+                                    dest: alloc_temp,
+                                    name: v.name.clone(),
+                                    vb_type: full_arr_ty,
+                                });
+                            }
 
                             let (target_op, _) = self.resolve_variable(&v.name);
                             let arr_ptr_temp = self.next_temp();
@@ -1244,7 +1726,6 @@ impl AstToIrLowering {
                             });
 
                             let redim_dest = self.next_temp();
-                            let preserve = matches!(kind, VarDeclKind::ReDimPreserve);
                             self.emit(IrInstruction::ArrayReDim {
                                 dest: redim_dest,
                                 array: Operand::Temp(arr_ptr_temp),
@@ -1336,6 +1817,13 @@ impl AstToIrLowering {
                                         dest: Operand::Local(v.name.clone()),
                                         src: Operand::Temp(new_dest),
                                     });
+                                    if v.is_with_events {
+                                        self.withevents_vars.insert(
+                                            format!("MOD::{}", v.name.to_ascii_uppercase()),
+                                            ts.name.clone(),
+                                        );
+                                        self.emit_withevents_subscribe(&v.name, Operand::Temp(new_dest), &ts.name);
+                                    }
                                 } else if !matches!(vb_type, VbType::UserDefined(_)) {
                                     let def_const = default_constant_for_type(&vb_type);
                                     self.emit(IrInstruction::Store {
@@ -1357,6 +1845,31 @@ impl AstToIrLowering {
             Statement::Assignment { target, value, is_set, .. } => {
                 if let Expression::MemberAccess { object, member } = target {
                     if let Expression::Variable(ref obj_name) = **object {
+                        if obj_name.eq_ignore_ascii_case("App") {
+                            let val_op = self.lower_expression(value);
+                            if member.eq_ignore_ascii_case("Title") {
+                                let s_op = self.coerce_to_string(val_op);
+                                self.emit(IrInstruction::Call {
+                                    dest: None,
+                                    name: "vb6_app_set_title".to_string(),
+                                    args: vec![s_op],
+                                    return_type: None,
+                                });
+                            }
+                            return;
+                        }
+                        if obj_name.eq_ignore_ascii_case("Screen") {
+                            let val_op = self.lower_expression(value);
+                            if member.eq_ignore_ascii_case("MousePointer") {
+                                self.emit(IrInstruction::Call {
+                                    dest: None,
+                                    name: "vb6_screen_set_mousepointer".to_string(),
+                                    args: vec![val_op],
+                                    return_type: None,
+                                });
+                            }
+                            return;
+                        }
                         if obj_name.eq_ignore_ascii_case("Err") {
                             let val_op = self.lower_expression(value);
                             let fn_name = match member.to_ascii_uppercase().as_str() {
@@ -1381,6 +1894,45 @@ impl AstToIrLowering {
                     let obj_op = self.lower_expression(object);
                     let obj_ty = self.infer_operand_type(&obj_op);
                     if let VbType::Class(ref cls_name) = obj_ty {
+                        let actual_base = match obj_op.clone() {
+                            Operand::Local(_) | Operand::Global(_) => {
+                                let dest = self.next_temp();
+                                self.temp_types.insert(dest, VbType::Class(cls_name.clone()));
+                                self.emit(IrInstruction::Load {
+                                    dest,
+                                    src: obj_op,
+                                });
+                                Operand::Temp(dest)
+                            }
+                            _ => obj_op,
+                        };
+
+                        if cls_name.eq_ignore_ascii_case("ListBox") || cls_name.eq_ignore_ascii_case("ComboBox") {
+                            let is_combo = if cls_name.eq_ignore_ascii_case("ComboBox") { 1 } else { 0 };
+                            let is_combo_op = Operand::Constant(IrConstant::Int(is_combo, VbType::Long));
+                            if member.eq_ignore_ascii_case("ListIndex") {
+                                let val_op = self.lower_expression(value);
+                                self.emit(IrInstruction::Call {
+                                    dest: None,
+                                    name: "vb6_liststore_set_index".to_string(),
+                                    args: vec![actual_base, is_combo_op, val_op],
+                                    return_type: None,
+                                });
+                                return;
+                            }
+                            if member.eq_ignore_ascii_case("Text") {
+                                let raw_op = self.lower_expression(value);
+                                let s_op = self.coerce_to_string(raw_op);
+                                self.emit(IrInstruction::Call {
+                                    dest: None,
+                                    name: "vb6_liststore_set_text".to_string(),
+                                    args: vec![actual_base, is_combo_op, s_op],
+                                    return_type: None,
+                                });
+                                return;
+                            }
+                        }
+
                         let prop_info = self.class_layouts.get(&cls_name.to_ascii_uppercase())
                             .and_then(|l| l.find_property(member).map(|p| (p.has_set, p.prop_type.is_reference())));
                         if let Some((has_set, prop_is_ref)) = prop_info {
@@ -1390,24 +1942,63 @@ impl AstToIrLowering {
                             } else {
                                 format!("{}__{}__Let", cls_name, member)
                             };
-                            let actual_base = match obj_op {
-                                Operand::Local(_) => {
-                                    let dest = self.next_temp();
-                                    self.temp_types.insert(dest, VbType::Class(cls_name.clone()));
-                                    self.emit(IrInstruction::Load {
-                                        dest,
-                                        src: obj_op,
-                                    });
-                                    Operand::Temp(dest)
-                                }
-                                _ => obj_op,
-                            };
                             self.emit(IrInstruction::Call {
                                 dest: None,
                                 name: prop_fn,
                                 args: vec![actual_base, val_op],
                                 return_type: None,
                             });
+                            return;
+                        }
+
+                        let field_info = self
+                            .class_layouts
+                            .get(&cls_name.to_ascii_uppercase())
+                            .and_then(|l| l.find_field(member).map(|f| (f.offset, f.vb_type.clone())));
+                        if let Some((offset, member_type)) = field_info {
+                            let val_op = self.lower_expression(value);
+                            let val_ty = self.infer_operand_type(&val_op);
+                            let final_val_op = if member_type != VbType::Unknown
+                                && val_ty != VbType::Unknown
+                                && member_type != val_ty
+                                && val_ty.can_coerce_to(&member_type)
+                            {
+                                let cast_temp = self.next_temp();
+                                self.temp_types.insert(cast_temp, member_type.clone());
+                                self.emit(IrInstruction::Coerce {
+                                    dest: cast_temp,
+                                    src: val_op,
+                                    from_type: val_ty,
+                                    to_type: member_type.clone(),
+                                });
+                                Operand::Temp(cast_temp)
+                            } else {
+                                val_op
+                            };
+                            self.emit(IrInstruction::SetMember {
+                                base: actual_base.clone(),
+                                offset,
+                                value: final_val_op.clone(),
+                                member_type,
+                            });
+                            if (cls_name.eq_ignore_ascii_case("HScrollBar") || cls_name.eq_ignore_ascii_case("VScrollBar"))
+                                && member.eq_ignore_ascii_case("Value")
+                            {
+                                let hw = self.next_temp();
+                                self.temp_types.insert(hw, VbType::LongLong);
+                                self.emit(IrInstruction::GetMember {
+                                    dest: hw,
+                                    base: actual_base,
+                                    offset: 0,
+                                    member_type: VbType::LongLong,
+                                });
+                                self.emit(IrInstruction::Call {
+                                    dest: None,
+                                    name: "vb6_scrollbar_set_value".to_string(),
+                                    args: vec![Operand::Temp(hw), final_val_op],
+                                    return_type: None,
+                                });
+                            }
                             return;
                         }
                     }
@@ -1686,9 +2277,12 @@ impl AstToIrLowering {
                                     self.emit(IrInstruction::SetMember {
                                         base: Operand::Temp(this_temp),
                                         offset: f_offset,
-                                        value: final_val_op,
-                                        member_type: f_type,
+                                        value: final_val_op.clone(),
+                                        member_type: f_type.clone(),
                                     });
+                                    if let VbType::Class(ref target_cls) = f_type {
+                                        self.emit_withevents_subscribe(name, final_val_op, target_cls);
+                                    }
                                     return;
                                 }
                             }
@@ -1746,8 +2340,13 @@ impl AstToIrLowering {
                         }
                         self.emit(IrInstruction::Store {
                             dest: target_op,
-                            src: final_val_op,
+                            src: final_val_op.clone(),
                         });
+                        if let Expression::Variable(ref v_name) = target {
+                            if let VbType::Class(ref target_cls) = target_ty {
+                                self.emit_withevents_subscribe(v_name, final_val_op, target_cls);
+                            }
+                        }
                         self.emit(IrInstruction::Release {
                             object: Operand::Temp(old_val_temp),
                         });
@@ -1975,6 +2574,623 @@ impl AstToIrLowering {
                 // Exit block
                 let exit_idx = self.create_block(&exit_label);
                 self.switch_to_block(exit_idx);
+            }
+            Statement::ForEach {
+                element,
+                collection,
+                body,
+                ..
+            } => {
+                let (elem_target, elem_ty) = self.resolve_variable(element);
+                let raw_col_op = self.lower_expression(collection);
+                let col_ty = self.infer_operand_type(&raw_col_op);
+                let col_ptr = match raw_col_op {
+                    Operand::Local(_) | Operand::Global(_) => {
+                        let d = self.next_temp();
+                        self.temp_types.insert(d, col_ty.clone());
+                        self.emit(IrInstruction::Load {
+                            dest: d,
+                            src: raw_col_op,
+                        });
+                        Operand::Temp(d)
+                    }
+                    _ => raw_col_op,
+                };
+
+                let is_collection = matches!(&col_ty, VbType::Class(c) if c.eq_ignore_ascii_case("Collection"));
+                let arr_elem_ty = match &col_ty {
+                    VbType::Array(inner) => (**inner).clone(),
+                    _ => VbType::Variant,
+                };
+
+                let idx_name = format!("__foreach_idx_{}", self.temp_counter);
+                self.temp_counter += 1;
+                self.local_vars.insert(
+                    idx_name.to_ascii_uppercase(),
+                    (idx_name.clone(), VbType::Long),
+                );
+                let idx_alloc = self.next_temp();
+                self.emit(IrInstruction::AllocLocal {
+                    dest: idx_alloc,
+                    name: idx_name.clone(),
+                    vb_type: VbType::Long,
+                });
+                self.emit(IrInstruction::Store {
+                    dest: Operand::Local(idx_name.clone()),
+                    src: Operand::Constant(IrConstant::Int(0, VbType::Long)),
+                });
+
+                let count_temp = self.next_temp();
+                self.temp_types.insert(count_temp, VbType::Long);
+                self.emit(IrInstruction::Call {
+                    dest: Some(count_temp),
+                    name: if is_collection {
+                        "vb6_collection_count".to_string()
+                    } else {
+                        "vb6_array_total_count".to_string()
+                    },
+                    args: vec![col_ptr.clone()],
+                    return_type: Some(VbType::Long),
+                });
+
+                let header_label = self.next_label("foreach_header");
+                let body_label = self.next_label("foreach_body");
+                let exit_label = self.next_label("foreach_exit");
+                self.for_exit_stack.push(exit_label.clone());
+
+                self.emit(IrInstruction::Branch {
+                    target: header_label.clone(),
+                });
+
+                let header_idx = self.create_block(&header_label);
+                self.switch_to_block(header_idx);
+                let cur_idx_temp = self.next_temp();
+                self.temp_types.insert(cur_idx_temp, VbType::Long);
+                self.emit(IrInstruction::Load {
+                    dest: cur_idx_temp,
+                    src: Operand::Local(idx_name.clone()),
+                });
+                let cmp_temp = self.next_temp();
+                self.emit(IrInstruction::Compare {
+                    dest: cmp_temp,
+                    op: IrCompareOp::LessThan,
+                    left: Operand::Temp(cur_idx_temp),
+                    right: Operand::Temp(count_temp),
+                });
+                self.emit(IrInstruction::BranchIf {
+                    condition: Operand::Temp(cmp_temp),
+                    true_target: body_label.clone(),
+                    false_target: exit_label.clone(),
+                });
+
+                let body_idx = self.create_block(&body_label);
+                self.switch_to_block(body_idx);
+
+                let body_idx_temp = self.next_temp();
+                self.temp_types.insert(body_idx_temp, VbType::Long);
+                self.emit(IrInstruction::Load {
+                    dest: body_idx_temp,
+                    src: Operand::Local(idx_name.clone()),
+                });
+
+                if is_collection {
+                    let var_temp = self.next_temp();
+                    self.temp_types.insert(var_temp, VbType::Variant);
+                    self.emit(IrInstruction::Call {
+                        dest: Some(var_temp),
+                        name: "vb6_collection_item_by_pos".to_string(),
+                        args: vec![col_ptr, Operand::Temp(body_idx_temp)],
+                        return_type: Some(VbType::Variant),
+                    });
+                    let final_val = if elem_ty != VbType::Variant {
+                        let c_temp = self.next_temp();
+                        self.temp_types.insert(c_temp, elem_ty.clone());
+                        self.emit(IrInstruction::Coerce {
+                            dest: c_temp,
+                            src: Operand::Temp(var_temp),
+                            from_type: VbType::Variant,
+                            to_type: elem_ty.clone(),
+                        });
+                        Operand::Temp(c_temp)
+                    } else {
+                        Operand::Temp(var_temp)
+                    };
+                    self.emit(IrInstruction::Store {
+                        dest: elem_target,
+                        src: final_val,
+                    });
+                } else {
+                    let ptr_temp = self.next_temp();
+                    self.temp_types.insert(ptr_temp, VbType::LongPtr);
+                    self.emit(IrInstruction::Call {
+                        dest: Some(ptr_temp),
+                        name: "vb6_array_flat_elem_ptr".to_string(),
+                        args: vec![col_ptr, Operand::Temp(body_idx_temp)],
+                        return_type: Some(VbType::LongPtr),
+                    });
+                    let raw_elem = self.next_temp();
+                    self.temp_types.insert(raw_elem, arr_elem_ty.clone());
+                    self.emit(IrInstruction::GetMember {
+                        dest: raw_elem,
+                        base: Operand::Temp(ptr_temp),
+                        offset: 0,
+                        member_type: arr_elem_ty.clone(),
+                    });
+                    let final_val = if elem_ty != arr_elem_ty {
+                        let c_temp = self.next_temp();
+                        self.temp_types.insert(c_temp, elem_ty.clone());
+                        self.emit(IrInstruction::Coerce {
+                            dest: c_temp,
+                            src: Operand::Temp(raw_elem),
+                            from_type: arr_elem_ty,
+                            to_type: elem_ty.clone(),
+                        });
+                        Operand::Temp(c_temp)
+                    } else {
+                        Operand::Temp(raw_elem)
+                    };
+                    self.emit(IrInstruction::Store {
+                        dest: elem_target,
+                        src: final_val,
+                    });
+                }
+
+                for s in body {
+                    self.lower_statement(s);
+                }
+
+                let inc_load = self.next_temp();
+                self.temp_types.insert(inc_load, VbType::Long);
+                self.emit(IrInstruction::Load {
+                    dest: inc_load,
+                    src: Operand::Local(idx_name.clone()),
+                });
+                let inc_add = self.next_temp();
+                self.temp_types.insert(inc_add, VbType::Long);
+                self.emit(IrInstruction::BinaryOp {
+                    dest: inc_add,
+                    op: IrBinaryOp::Add,
+                    left: Operand::Temp(inc_load),
+                    right: Operand::Constant(IrConstant::Int(1, VbType::Long)),
+                    result_type: VbType::Long,
+                });
+                self.emit(IrInstruction::Store {
+                    dest: Operand::Local(idx_name),
+                    src: Operand::Temp(inc_add),
+                });
+                self.emit(IrInstruction::Branch {
+                    target: header_label,
+                });
+
+                self.for_exit_stack.pop();
+                let exit_idx = self.create_block(&exit_label);
+                self.switch_to_block(exit_idx);
+            }
+            Statement::RaiseEvent {
+                name, arguments, ..
+            } => {
+                if let Some(cur_cls) = self.current_class.clone() {
+                    let this_temp = self.next_temp();
+                    self.temp_types.insert(this_temp, VbType::Class(cur_cls.clone()));
+                    self.emit(IrInstruction::Load {
+                        dest: this_temp,
+                        src: Operand::Local("this".to_string()),
+                    });
+                    let ev_opt = self
+                        .class_layouts
+                        .get(&cur_cls.to_ascii_uppercase())
+                        .and_then(|l| l.find_event(name).cloned());
+                    let param_types: Vec<VbType> = ev_opt
+                        .as_ref()
+                        .map(|e| e.param_types.clone())
+                        .unwrap_or_else(|| vec![VbType::Variant; arguments.len()]);
+                    let mut args_ops = Vec::with_capacity(arguments.len());
+                    for (i, arg) in arguments.iter().enumerate() {
+                        let op = self.lower_expression(arg);
+                        let op_ty = self.infer_operand_type(&op);
+                        if let Some(target_ty) = param_types.get(i) {
+                            if &op_ty != target_ty && *target_ty != VbType::Unknown && op_ty.can_coerce_to(target_ty) {
+                                let c = self.next_temp();
+                                self.temp_types.insert(c, target_ty.clone());
+                                self.emit(IrInstruction::Coerce {
+                                    dest: c,
+                                    src: op,
+                                    from_type: op_ty,
+                                    to_type: target_ty.clone(),
+                                });
+                                args_ops.push(Operand::Temp(c));
+                            } else {
+                                args_ops.push(op);
+                            }
+                        } else {
+                            args_ops.push(op);
+                        }
+                    }
+                    self.emit(IrInstruction::RaiseEvent {
+                        sender: Operand::Temp(this_temp),
+                        event_name: name.clone(),
+                        args: args_ops,
+                        param_types,
+                    });
+                }
+            }
+            Statement::MethodCall {
+                object,
+                method,
+                arguments,
+                ..
+            } => {
+                let obj_op = self.lower_expression(object);
+                let obj_ty = self.infer_operand_type(&obj_op);
+                let mut args_ops: Vec<Operand> = arguments
+                    .iter()
+                    .map(|a| self.lower_expression(a))
+                    .collect();
+                if let VbType::Class(ref cls_name) = obj_ty {
+                    let actual_base = match obj_op {
+                        Operand::Local(_) | Operand::Global(_) => {
+                            let d = self.next_temp();
+                            self.temp_types.insert(d, VbType::Class(cls_name.clone()));
+                            self.emit(IrInstruction::Load {
+                                dest: d,
+                                src: obj_op,
+                            });
+                            Operand::Temp(d)
+                        }
+                        _ => obj_op,
+                    };
+                    if self.emit_collection_or_propbag_call(
+                        actual_base.clone(),
+                        cls_name,
+                        method,
+                        args_ops.clone(),
+                        None,
+                    ) {
+                        return;
+                    }
+                    args_ops.insert(0, actual_base);
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: format!("{}__{}", cls_name, method),
+                        args: args_ops,
+                        return_type: None,
+                    });
+                }
+            }
+            Statement::FileOpen {
+                path,
+                mode,
+                file_number,
+                rec_len,
+                ..
+            } => {
+                let raw_p = self.lower_expression(path);
+                let path_op = self.coerce_to_string(raw_p);
+                let mode_val = match mode {
+                    crate::ast::stmt::FileOpenMode::Input => 1,
+                    crate::ast::stmt::FileOpenMode::Output => 2,
+                    crate::ast::stmt::FileOpenMode::Append => 3,
+                    crate::ast::stmt::FileOpenMode::Binary => 4,
+                    crate::ast::stmt::FileOpenMode::Random => 5,
+                };
+                let fn_op = self.lower_expression(file_number);
+                let rl_op = rec_len
+                    .as_ref()
+                    .map(|e| self.lower_expression(e))
+                    .unwrap_or(Operand::Constant(IrConstant::Int(0, VbType::Long)));
+                self.emit(IrInstruction::Call {
+                    dest: None,
+                    name: "vb6_file_open".to_string(),
+                    args: vec![
+                        path_op,
+                        Operand::Constant(IrConstant::Int(mode_val, VbType::Long)),
+                        fn_op,
+                        rl_op,
+                    ],
+                    return_type: None,
+                });
+            }
+            Statement::FileClose { file_numbers, .. } => {
+                if file_numbers.is_empty() {
+                    self.emit(IrInstruction::Call {
+                        dest: None,
+                        name: "vb6_file_close".to_string(),
+                        args: vec![Operand::Constant(IrConstant::Int(0, VbType::Long))],
+                        return_type: None,
+                    });
+                } else {
+                    for fe in file_numbers {
+                        let fn_op = self.lower_expression(fe);
+                        self.emit(IrInstruction::Call {
+                            dest: None,
+                            name: "vb6_file_close".to_string(),
+                            args: vec![fn_op],
+                            return_type: None,
+                        });
+                    }
+                }
+            }
+            Statement::FilePrint {
+                file_number,
+                is_write,
+                items,
+                trailing_newline,
+                ..
+            } => {
+                if *is_write {
+                    if items.is_empty() {
+                        let fn_op = self.lower_expression(file_number);
+                        self.emit(IrInstruction::Call {
+                            dest: None,
+                            name: "vb6_file_print_newline".to_string(),
+                            args: vec![fn_op],
+                            return_type: None,
+                        });
+                    } else {
+                        let total = items.len();
+                        for (idx, (expr, _)) in items.iter().enumerate() {
+                            let fn_op = self.lower_expression(file_number);
+                            let raw_v = self.lower_expression(expr);
+                            let v_op = self.coerce_to_variant(raw_v);
+                            let is_last = if idx + 1 == total { 1 } else { 0 };
+                            self.emit(IrInstruction::Call {
+                                dest: None,
+                                name: "vb6_file_write_field".to_string(),
+                                args: vec![
+                                    fn_op,
+                                    v_op,
+                                    Operand::Constant(IrConstant::Int(is_last, VbType::Long)),
+                                ],
+                                return_type: None,
+                            });
+                        }
+                    }
+                } else {
+                    for (expr, sep) in items {
+                        let fn_op = self.lower_expression(file_number);
+                        let raw_e = self.lower_expression(expr);
+                        let s_op = self.coerce_to_string(raw_e);
+                        self.emit(IrInstruction::Call {
+                            dest: None,
+                            name: "vb6_file_print_str".to_string(),
+                            args: vec![fn_op, s_op],
+                            return_type: None,
+                        });
+                        if *sep == crate::ast::stmt::FilePrintSep::Comma {
+                            let fn_op_tab = self.lower_expression(file_number);
+                            self.emit(IrInstruction::Call {
+                                dest: None,
+                                name: "vb6_file_print_tab".to_string(),
+                                args: vec![fn_op_tab],
+                                return_type: None,
+                            });
+                        }
+                    }
+                    if *trailing_newline {
+                        let fn_op = self.lower_expression(file_number);
+                        self.emit(IrInstruction::Call {
+                            dest: None,
+                            name: "vb6_file_print_newline".to_string(),
+                            args: vec![fn_op],
+                            return_type: None,
+                        });
+                    }
+                }
+            }
+            Statement::FileInput {
+                file_number,
+                targets,
+                is_line_input,
+                ..
+            } => {
+                if *is_line_input {
+                    if let Some(t) = targets.first() {
+                        let fn_op = self.lower_expression(file_number);
+                        let dest = self.next_temp();
+                        self.temp_types.insert(dest, VbType::String);
+                        self.emit(IrInstruction::Call {
+                            dest: Some(dest),
+                            name: "vb6_file_line_input".to_string(),
+                            args: vec![fn_op],
+                            return_type: Some(VbType::String),
+                        });
+                        self.lower_assign_to_target_expr(t, Operand::Temp(dest));
+                    }
+                } else {
+                    for t in targets {
+                        let fn_op = self.lower_expression(file_number);
+                        let dest = self.next_temp();
+                        self.temp_types.insert(dest, VbType::Variant);
+                        self.emit(IrInstruction::Call {
+                            dest: Some(dest),
+                            name: "vb6_file_input_var".to_string(),
+                            args: vec![fn_op],
+                            return_type: Some(VbType::Variant),
+                        });
+                        self.lower_assign_to_target_expr(t, Operand::Temp(dest));
+                    }
+                }
+            }
+            Statement::FileGetPut {
+                is_put,
+                file_number,
+                record_pos,
+                target,
+                ..
+            } => {
+                let fn_op = self.lower_expression(file_number);
+                let pos_op = record_pos
+                    .as_ref()
+                    .map(|e| self.lower_expression(e))
+                    .unwrap_or(Operand::Constant(IrConstant::Int(0, VbType::LongLong)));
+
+                if *is_put {
+                    if let Expression::Variable(vname) = target {
+                        let (t_op, t_ty) = self.resolve_variable(vname);
+                        if matches!(t_op, Operand::Local(_) | Operand::Global(_)) {
+                            match &t_ty {
+                                VbType::UserDefined(udt_name) => {
+                                    let sz = self
+                                        .udt_layouts
+                                        .get(&udt_name.to_ascii_uppercase())
+                                        .map(|l| l.total_size)
+                                        .unwrap_or(8);
+                                    self.emit(IrInstruction::FileBlockIo {
+                                        is_put: true,
+                                        file_num: fn_op,
+                                        pos: pos_op,
+                                        target: t_op,
+                                        byte_size: sz,
+                                    });
+                                    return;
+                                }
+                                VbType::FixedString(len) => {
+                                    self.emit(IrInstruction::FileBlockIo {
+                                        is_put: true,
+                                        file_num: fn_op,
+                                        pos: pos_op,
+                                        target: t_op,
+                                        byte_size: *len,
+                                    });
+                                    return;
+                                }
+                                VbType::String => {
+                                    let val_op = self.lower_expression(target);
+                                    self.emit(IrInstruction::Call {
+                                        dest: None,
+                                        name: "vb6_file_put_str".to_string(),
+                                        args: vec![fn_op, pos_op, val_op],
+                                        return_type: None,
+                                    });
+                                    return;
+                                }
+                                _ => {
+                                    let sz = t_ty.size_in_bytes(self.is_64bit).max(1);
+                                    self.emit(IrInstruction::FileBlockIo {
+                                        is_put: true,
+                                        file_num: fn_op,
+                                        pos: pos_op,
+                                        target: t_op,
+                                        byte_size: sz,
+                                    });
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    // Fallback for non-variable expressions in Put #
+                    let val_op = self.lower_expression(target);
+                    let val_ty = self.infer_operand_type(&val_op);
+                    if val_ty == VbType::String {
+                        self.emit(IrInstruction::Call {
+                            dest: None,
+                            name: "vb6_file_put_str".to_string(),
+                            args: vec![fn_op, pos_op, val_op],
+                            return_type: None,
+                        });
+                    } else {
+                        let tmp_name = format!("__put_tmp_{}", self.temp_counter);
+                        self.temp_counter += 1;
+                        self.local_vars.insert(tmp_name.to_ascii_uppercase(), (tmp_name.clone(), val_ty.clone()));
+                        let a_id = self.next_temp();
+                        self.emit(IrInstruction::AllocLocal {
+                            dest: a_id,
+                            name: tmp_name.clone(),
+                            vb_type: val_ty.clone(),
+                        });
+                        self.emit(IrInstruction::Store {
+                            dest: Operand::Local(tmp_name.clone()),
+                            src: val_op,
+                        });
+                        let sz = val_ty.size_in_bytes(self.is_64bit).max(1);
+                        self.emit(IrInstruction::FileBlockIo {
+                            is_put: true,
+                            file_num: fn_op,
+                            pos: pos_op,
+                            target: Operand::Local(tmp_name),
+                            byte_size: sz,
+                        });
+                    }
+                } else if let Expression::Variable(vname) = target {
+                    let (t_op, t_ty) = self.resolve_variable(vname);
+                    match &t_ty {
+                        VbType::UserDefined(udt_name) => {
+                            let sz = self
+                                .udt_layouts
+                                .get(&udt_name.to_ascii_uppercase())
+                                .map(|l| l.total_size)
+                                .unwrap_or(8);
+                            self.emit(IrInstruction::FileBlockIo {
+                                is_put: false,
+                                file_num: fn_op,
+                                pos: pos_op,
+                                target: t_op,
+                                byte_size: sz,
+                            });
+                        }
+                        VbType::FixedString(len) => {
+                            self.emit(IrInstruction::FileBlockIo {
+                                is_put: false,
+                                file_num: fn_op,
+                                pos: pos_op,
+                                target: t_op,
+                                byte_size: *len,
+                            });
+                        }
+                        VbType::String => {
+                            let cur_str = self.next_temp();
+                            self.temp_types.insert(cur_str, VbType::String);
+                            self.emit(IrInstruction::Load {
+                                dest: cur_str,
+                                src: t_op.clone(),
+                            });
+                            let cur_len = self.next_temp();
+                            self.temp_types.insert(cur_len, VbType::Long);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(cur_len),
+                                name: "vb6_string_len".to_string(),
+                                args: vec![Operand::Temp(cur_str)],
+                                return_type: Some(VbType::Long),
+                            });
+                            let new_str = self.next_temp();
+                            self.temp_types.insert(new_str, VbType::String);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(new_str),
+                                name: "vb6_file_get_str".to_string(),
+                                args: vec![fn_op, pos_op, Operand::Temp(cur_len)],
+                                return_type: Some(VbType::String),
+                            });
+                            self.emit(IrInstruction::Store {
+                                dest: t_op,
+                                src: Operand::Temp(new_str),
+                            });
+                        }
+                        _ => {
+                            let sz = t_ty.size_in_bytes(self.is_64bit).max(1);
+                            self.emit(IrInstruction::FileBlockIo {
+                                is_put: false,
+                                file_num: fn_op,
+                                pos: pos_op,
+                                target: t_op,
+                                byte_size: sz,
+                            });
+                        }
+                    }
+                }
+            }
+            Statement::FileSeek {
+                file_number,
+                position,
+                ..
+            } => {
+                let fn_op = self.lower_expression(file_number);
+                let pos_op = self.lower_expression(position);
+                self.emit(IrInstruction::Call {
+                    dest: None,
+                    name: "vb6_file_seek_set".to_string(),
+                    args: vec![fn_op, pos_op],
+                    return_type: None,
+                });
             }
             Statement::DoLoop {
                 condition,
@@ -2473,6 +3689,9 @@ impl AstToIrLowering {
                             });
                             (Operand::Temp(dest), cls)
                         };
+                        if self.emit_collection_or_propbag_call(base_op.clone(), &cls_name, method_name, args_ops.clone(), None) {
+                            return;
+                        }
                         args_ops.insert(0, base_op);
                         self.emit(IrInstruction::Call {
                             dest: None,
@@ -2671,6 +3890,123 @@ impl AstToIrLowering {
                     }
                 }
 
+                let upper_key = name.to_ascii_uppercase();
+                let is_known_var = self.local_vars.contains_key(&upper_key)
+                    || self.static_vars.contains_key(&upper_key)
+                    || self.module_globals.contains_key(&upper_key)
+                    || self.enum_constants.contains_key(&upper_key);
+                if !is_known_var {
+                    match upper_key.as_str() {
+                        "FREEFILE" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Long);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_file_freefile".to_string(),
+                                args: vec![Operand::Constant(IrConstant::Int(0, VbType::Long))],
+                                return_type: Some(VbType::Long),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "NOW" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Date);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_date_now".to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::Date),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "DATE" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Date);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_date_today".to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::Date),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "DATE$" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::String);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_date_today_str".to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::String),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "TIME" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Date);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_date_time".to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::Date),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "TIME$" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::String);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_date_time_str".to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::String),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "TIMER" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Double);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_timer".to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::Double),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "VBCRLF" | "VBNEWLINE" => return Operand::Constant(IrConstant::String("\r\n".to_string())),
+                        "VBCR" => return Operand::Constant(IrConstant::String("\r".to_string())),
+                        "VBLF" => return Operand::Constant(IrConstant::String("\n".to_string())),
+                        "VBTAB" => return Operand::Constant(IrConstant::String("\t".to_string())),
+                        "VBNULLSTRING" => return Operand::Constant(IrConstant::String(String::new())),
+                        "VBNULLCHAR" => return Operand::Constant(IrConstant::String("\0".to_string())),
+                        "VBOKONLY" => return Operand::Constant(IrConstant::Int(0, VbType::Long)),
+                        "VBOKCANCEL" => return Operand::Constant(IrConstant::Int(1, VbType::Long)),
+                        "VBABORTRETRYIGNORE" => return Operand::Constant(IrConstant::Int(2, VbType::Long)),
+                        "VBYESNOCANCEL" => return Operand::Constant(IrConstant::Int(3, VbType::Long)),
+                        "VBYESNO" => return Operand::Constant(IrConstant::Int(4, VbType::Long)),
+                        "VBRETRYCANCEL" => return Operand::Constant(IrConstant::Int(5, VbType::Long)),
+                        "VBCRITICAL" => return Operand::Constant(IrConstant::Int(16, VbType::Long)),
+                        "VBQUESTION" => return Operand::Constant(IrConstant::Int(32, VbType::Long)),
+                        "VBEXCLAMATION" => return Operand::Constant(IrConstant::Int(48, VbType::Long)),
+                        "VBINFORMATION" => return Operand::Constant(IrConstant::Int(64, VbType::Long)),
+                        "VBOK" => return Operand::Constant(IrConstant::Int(1, VbType::Long)),
+                        "VBCANCEL" => return Operand::Constant(IrConstant::Int(2, VbType::Long)),
+                        "VBABORT" => return Operand::Constant(IrConstant::Int(3, VbType::Long)),
+                        "VBRETRY" => return Operand::Constant(IrConstant::Int(4, VbType::Long)),
+                        "VBIGNORE" => return Operand::Constant(IrConstant::Int(5, VbType::Long)),
+                        "VBYES" => return Operand::Constant(IrConstant::Int(6, VbType::Long)),
+                        "VBNO" => return Operand::Constant(IrConstant::Int(7, VbType::Long)),
+                        "VBHIDE" => return Operand::Constant(IrConstant::Int(0, VbType::Long)),
+                        "VBNORMALFOCUS" => return Operand::Constant(IrConstant::Int(1, VbType::Long)),
+                        "VBMINIMIZEDFOCUS" => return Operand::Constant(IrConstant::Int(2, VbType::Long)),
+                        "VBMAXIMIZEDFOCUS" => return Operand::Constant(IrConstant::Int(3, VbType::Long)),
+                        "VBNORMALNOFOCUS" => return Operand::Constant(IrConstant::Int(4, VbType::Long)),
+                        "VBMINIMIZEDNOFOCUS" => return Operand::Constant(IrConstant::Int(6, VbType::Long)),
+                        _ => {}
+                    }
+                }
+
                 let (target_op, target_ty) = self.resolve_variable(name);
                 if matches!(target_ty, VbType::UserDefined(_)) {
                     return target_op;
@@ -2863,6 +4199,7 @@ impl AstToIrLowering {
                                 result_type: VbType::Variant,
                             });
                         } else {
+                            self.temp_types.insert(dest, VbType::Double);
                             self.emit(IrInstruction::BinaryOp {
                                 dest,
                                 op: IrBinaryOp::Div,
@@ -2887,6 +4224,7 @@ impl AstToIrLowering {
                                 result_type: VbType::Variant,
                             });
                         } else {
+                            self.temp_types.insert(dest, VbType::Long);
                             self.emit(IrInstruction::BinaryOp {
                                 dest,
                                 op: IrBinaryOp::IntDiv,
@@ -2911,6 +4249,7 @@ impl AstToIrLowering {
                                 result_type: VbType::Variant,
                             });
                         } else {
+                            self.temp_types.insert(dest, VbType::Long);
                             self.emit(IrInstruction::BinaryOp {
                                 dest,
                                 op: IrBinaryOp::Mod,
@@ -2935,12 +4274,18 @@ impl AstToIrLowering {
                                 result_type: VbType::Variant,
                             });
                         } else {
+                            let res_ty = if left_ty == VbType::Boolean && right_ty == VbType::Boolean {
+                                VbType::Boolean
+                            } else {
+                                crate::types::promote_binary_operator(&left_ty, op, &right_ty).unwrap_or(VbType::Boolean)
+                            };
+                            self.temp_types.insert(dest, res_ty.clone());
                             self.emit(IrInstruction::BinaryOp {
                                 dest,
                                 op: IrBinaryOp::BitAnd,
                                 left: left_op,
                                 right: right_op,
-                                result_type: VbType::Boolean,
+                                result_type: res_ty,
                             });
                         }
                     }
@@ -2959,12 +4304,18 @@ impl AstToIrLowering {
                                 result_type: VbType::Variant,
                             });
                         } else {
+                            let res_ty = if left_ty == VbType::Boolean && right_ty == VbType::Boolean {
+                                VbType::Boolean
+                            } else {
+                                crate::types::promote_binary_operator(&left_ty, op, &right_ty).unwrap_or(VbType::Boolean)
+                            };
+                            self.temp_types.insert(dest, res_ty.clone());
                             self.emit(IrInstruction::BinaryOp {
                                 dest,
                                 op: IrBinaryOp::BitOr,
                                 left: left_op,
                                 right: right_op,
-                                result_type: VbType::Boolean,
+                                result_type: res_ty,
                             });
                         }
                     }
@@ -2983,12 +4334,18 @@ impl AstToIrLowering {
                                 result_type: VbType::Variant,
                             });
                         } else {
+                            let res_ty = if left_ty == VbType::Boolean && right_ty == VbType::Boolean {
+                                VbType::Boolean
+                            } else {
+                                crate::types::promote_binary_operator(&left_ty, op, &right_ty).unwrap_or(VbType::Boolean)
+                            };
+                            self.temp_types.insert(dest, res_ty.clone());
                             self.emit(IrInstruction::BinaryOp {
                                 dest,
                                 op: IrBinaryOp::BitXor,
                                 left: left_op,
                                 right: right_op,
-                                result_type: VbType::Boolean,
+                                result_type: res_ty,
                             });
                         }
                     }
@@ -3066,7 +4423,255 @@ impl AstToIrLowering {
                     }
                 }
 
-                // 1. Check LBound / UBound
+                // 1. Check LBound / UBound / Hito 21 File I/O & VBA Standard Library functions
+                if let Expression::Variable(name) = &**target {
+                    let uname = name.to_ascii_uppercase();
+                    match uname.as_str() {
+                        "FREEFILE" => {
+                            let r_op = indices
+                                .first()
+                                .map(|e| self.lower_expression(e))
+                                .unwrap_or(Operand::Constant(IrConstant::Int(0, VbType::Long)));
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Long);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_file_freefile".to_string(),
+                                args: vec![r_op],
+                                return_type: Some(VbType::Long),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "EOF" => {
+                            let fn_op = self.lower_expression(&indices[0]);
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Boolean);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_file_eof".to_string(),
+                                args: vec![fn_op],
+                                return_type: Some(VbType::Boolean),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "LOF" | "LOC" | "SEEK" => {
+                            let fn_op = self.lower_expression(&indices[0]);
+                            let rt_name = match uname.as_str() {
+                                "LOF" => "vb6_file_lof",
+                                "LOC" => "vb6_file_loc",
+                                _ => "vb6_file_seek_get",
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::LongLong);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: rt_name.to_string(),
+                                args: vec![fn_op],
+                                return_type: Some(VbType::LongLong),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "FORMAT" | "FORMAT$" => {
+                            let raw_val = self.lower_expression(&indices[0]);
+                            let val_v = self.coerce_to_variant(raw_val);
+                            let fmt_op = if let Some(fexpr) = indices.get(1) {
+                                let rf = self.lower_expression(fexpr);
+                                self.coerce_to_string(rf)
+                            } else {
+                                Operand::Constant(IrConstant::String(String::new()))
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::String);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_format".to_string(),
+                                args: vec![val_v, fmt_op],
+                                return_type: Some(VbType::String),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "NOW" | "DATE" | "TIME" => {
+                            let rt_name = match uname.as_str() {
+                                "NOW" => "vb6_date_now",
+                                "DATE" => "vb6_date_today",
+                                _ => "vb6_date_time",
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Date);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: rt_name.to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::Date),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "DATE$" | "TIME$" => {
+                            let rt_name = if uname == "DATE$" {
+                                "vb6_date_today_str"
+                            } else {
+                                "vb6_date_time_str"
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::String);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: rt_name.to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::String),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "TIMER" => {
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Double);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_timer".to_string(),
+                                args: vec![],
+                                return_type: Some(VbType::Double),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "DATESERIAL" | "TIMESERIAL" => {
+                            let a0 = self.lower_expression(&indices[0]);
+                            let a1 = self.lower_expression(&indices[1]);
+                            let a2 = self.lower_expression(&indices[2]);
+                            let rt_name = if uname == "DATESERIAL" {
+                                "vb6_date_serial"
+                            } else {
+                                "vb6_time_serial"
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Date);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: rt_name.to_string(),
+                                args: vec![a0, a1, a2],
+                                return_type: Some(VbType::Date),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND" => {
+                            let dt_op = self.lower_expression(&indices[0]);
+                            let rt_name = match uname.as_str() {
+                                "YEAR" => "vb6_date_year",
+                                "MONTH" => "vb6_date_month",
+                                "DAY" => "vb6_date_day",
+                                "HOUR" => "vb6_date_hour",
+                                "MINUTE" => "vb6_date_minute",
+                                _ => "vb6_date_second",
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Long);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: rt_name.to_string(),
+                                args: vec![dt_op],
+                                return_type: Some(VbType::Long),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "DATEADD" => {
+                            let iv_raw = self.lower_expression(&indices[0]);
+                            let iv_op = self.coerce_to_string(iv_raw);
+                            let num_op = self.lower_expression(&indices[1]);
+                            let dt_op = self.lower_expression(&indices[2]);
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Date);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_date_add".to_string(),
+                                args: vec![iv_op, num_op, dt_op],
+                                return_type: Some(VbType::Date),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "DATEDIFF" => {
+                            let iv_raw = self.lower_expression(&indices[0]);
+                            let iv_op = self.coerce_to_string(iv_raw);
+                            let d1_op = self.lower_expression(&indices[1]);
+                            let d2_op = self.lower_expression(&indices[2]);
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::LongLong);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_date_diff".to_string(),
+                                args: vec![iv_op, d1_op, d2_op],
+                                return_type: Some(VbType::LongLong),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "MSGBOX" => {
+                            let p_raw = self.lower_expression(&indices[0]);
+                            let p_op = self.coerce_to_string(p_raw);
+                            let b_op = indices
+                                .get(1)
+                                .map(|e| self.lower_expression(e))
+                                .unwrap_or(Operand::Constant(IrConstant::Int(0, VbType::Long)));
+                            let t_op = if let Some(te) = indices.get(2) {
+                                let tr = self.lower_expression(te);
+                                self.coerce_to_string(tr)
+                            } else {
+                                Operand::Constant(IrConstant::String(String::new()))
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Long);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_msgbox".to_string(),
+                                args: vec![p_op, t_op, b_op],
+                                return_type: Some(VbType::Long),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "INPUTBOX" => {
+                            let p_raw = self.lower_expression(&indices[0]);
+                            let p_op = self.coerce_to_string(p_raw);
+                            let t_op = if let Some(te) = indices.get(1) {
+                                let tr = self.lower_expression(te);
+                                self.coerce_to_string(tr)
+                            } else {
+                                Operand::Constant(IrConstant::String(String::new()))
+                            };
+                            let d_op = if let Some(de) = indices.get(2) {
+                                let dr = self.lower_expression(de);
+                                self.coerce_to_string(dr)
+                            } else {
+                                Operand::Constant(IrConstant::String(String::new()))
+                            };
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::String);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_inputbox".to_string(),
+                                args: vec![p_op, t_op, d_op],
+                                return_type: Some(VbType::String),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        "SHELL" => {
+                            let cmd_raw = self.lower_expression(&indices[0]);
+                            let cmd_op = self.coerce_to_string(cmd_raw);
+                            let style_op = indices
+                                .get(1)
+                                .map(|e| self.lower_expression(e))
+                                .unwrap_or(Operand::Constant(IrConstant::Int(1, VbType::Long)));
+                            let dest = self.next_temp();
+                            self.temp_types.insert(dest, VbType::Long);
+                            self.emit(IrInstruction::Call {
+                                dest: Some(dest),
+                                name: "vb6_shell".to_string(),
+                                args: vec![cmd_op, style_op],
+                                return_type: Some(VbType::Long),
+                            });
+                            return Operand::Temp(dest);
+                        }
+                        _ => {}
+                    }
+                }
+
+                // 1b. Check LBound / UBound
                 if let Expression::Variable(name) = &**target {
                     if name.eq_ignore_ascii_case("LBound") || name.eq_ignore_ascii_case("UBound") {
                         let is_ubound = name.eq_ignore_ascii_case("UBound");
@@ -3497,12 +5102,17 @@ impl AstToIrLowering {
                                 }
                                 _ => obj_op,
                             };
-                            let mut args_ops = vec![actual_base];
+                            let mut raw_args_ops = Vec::new();
                             for idx in indices {
-                                args_ops.push(self.lower_expression(idx));
+                                raw_args_ops.push(self.lower_expression(idx));
                             }
-                            let ret_ty = m.return_type.unwrap_or(VbType::Variant);
                             let dest = self.next_temp();
+                            if self.emit_collection_or_propbag_call(actual_base.clone(), cls_name, member, raw_args_ops.clone(), Some(dest)) {
+                                return Operand::Temp(dest);
+                            }
+                            let mut args_ops = vec![actual_base];
+                            args_ops.extend(raw_args_ops);
+                            let ret_ty = m.return_type.unwrap_or(VbType::Variant);
                             self.temp_types.insert(dest, ret_ty.clone());
                             self.emit(IrInstruction::Call {
                                 dest: Some(dest),
@@ -3629,9 +5239,29 @@ impl AstToIrLowering {
                     }
                 }
 
-                // Array element indexing
+                // Array element indexing (or Collection default member)
                 let arr_op = self.lower_expression(target);
                 let arr_ty = self.infer_operand_type(&arr_op);
+                if let VbType::Class(ref cls_name) = arr_ty {
+                    if cls_name.eq_ignore_ascii_case("Collection") && !indices.is_empty() {
+                        let actual_base = match arr_op {
+                            Operand::Local(_) | Operand::Global(_) => {
+                                let b_dest = self.next_temp();
+                                self.temp_types.insert(b_dest, VbType::Class(cls_name.clone()));
+                                self.emit(IrInstruction::Load {
+                                    dest: b_dest,
+                                    src: arr_op,
+                                });
+                                Operand::Temp(b_dest)
+                            }
+                            _ => arr_op,
+                        };
+                        let idx_op = self.lower_expression(&indices[0]);
+                        let dest = self.next_temp();
+                        self.emit_collection_or_propbag_call(actual_base, cls_name, "Item", vec![idx_op], Some(dest));
+                        return Operand::Temp(dest);
+                    }
+                }
                 let elem_type = match arr_ty {
                     VbType::Array(elem) => *elem,
                     _ => VbType::Long,
@@ -3658,6 +5288,46 @@ impl AstToIrLowering {
                             "HELPCONTEXT" => ("vb6_err_get_help_context", VbType::Long),
                             "LASTDLLERROR" => ("vb6_err_get_last_dll_error", VbType::Long),
                             _ => ("vb6_err_get_number", VbType::Long),
+                        };
+                        let dest = self.next_temp();
+                        self.temp_types.insert(dest, ret_ty.clone());
+                        self.emit(IrInstruction::Call {
+                            dest: Some(dest),
+                            name: fn_name.to_string(),
+                            args: vec![],
+                            return_type: Some(ret_ty),
+                        });
+                        return Operand::Temp(dest);
+                    }
+                    if enum_name.eq_ignore_ascii_case("App") {
+                        let (fn_name, ret_ty) = match member.to_ascii_uppercase().as_str() {
+                            "PATH" => ("vb6_app_get_path", VbType::String),
+                            "EXENAME" => ("vb6_app_get_exename", VbType::String),
+                            "TITLE" => ("vb6_app_get_title", VbType::String),
+                            "MAJOR" => ("vb6_app_get_major", VbType::Long),
+                            "MINOR" => ("vb6_app_get_minor", VbType::Long),
+                            "REVISION" => ("vb6_app_get_revision", VbType::Long),
+                            "HINSTANCE" => ("vb6_app_get_hinstance", VbType::LongLong),
+                            _ => ("vb6_app_get_path", VbType::String),
+                        };
+                        let dest = self.next_temp();
+                        self.temp_types.insert(dest, ret_ty.clone());
+                        self.emit(IrInstruction::Call {
+                            dest: Some(dest),
+                            name: fn_name.to_string(),
+                            args: vec![],
+                            return_type: Some(ret_ty),
+                        });
+                        return Operand::Temp(dest);
+                    }
+                    if enum_name.eq_ignore_ascii_case("Screen") {
+                        let (fn_name, ret_ty) = match member.to_ascii_uppercase().as_str() {
+                            "WIDTH" => ("vb6_screen_get_width", VbType::Long),
+                            "HEIGHT" => ("vb6_screen_get_height", VbType::Long),
+                            "TWIPSPERPIXELX" => ("vb6_screen_get_twips_per_pixel_x", VbType::Long),
+                            "TWIPSPERPIXELY" => ("vb6_screen_get_twips_per_pixel_y", VbType::Long),
+                            "MOUSEPOINTER" => ("vb6_screen_get_mousepointer", VbType::Long),
+                            _ => ("vb6_screen_get_width", VbType::Long),
                         };
                         let dest = self.next_temp();
                         self.temp_types.insert(dest, ret_ty.clone());
@@ -3697,6 +5367,9 @@ impl AstToIrLowering {
                             }
                             _ => obj_op,
                         };
+                        if self.emit_collection_or_propbag_call(actual_base.clone(), cls_name, member, vec![], Some(dest)) {
+                            return Operand::Temp(dest);
+                        }
                         self.emit(IrInstruction::Call {
                             dest: Some(dest),
                             name: format!("{}__{}__Get", cls_name, member),

@@ -288,4 +288,26 @@ pub enum IrInstruction {
         dest: usize,
         func_name: String,
     },
+    /// Subscribe a handler to an object's event (WithEvents):
+    EventSubscribe {
+        sender: Operand,
+        event_name: String,
+        receiver: Operand,
+        handler_name: String,
+    },
+    /// Indirect event dispatch (used for RaiseEvent):
+    RaiseEvent {
+        sender: Operand,
+        event_name: String,
+        args: Vec<Operand>,
+        param_types: Vec<VbType>,
+    },
+    /// Binary / Random file Get # / Put # block memory transfer:
+    FileBlockIo {
+        is_put: bool,
+        file_num: Operand,
+        pos: Operand,
+        target: Operand,
+        byte_size: usize,
+    },
 }

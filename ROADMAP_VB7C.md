@@ -56,13 +56,13 @@ El motor heredado de `vb6c` aporta una base sólida con **100% de pruebas pasand
 - Implementación en runtime del objeto global `Err` alineado con `VBA._ErrObject` (verificado en `VBA_default.md`): `Number`, `Source`, `Description`, `HelpFile`, `HelpContext`, `LastDllError`, `Raise`, `Clear`.
 - Tabla de saltos / contexto de error por marco de procedimiento en `VB6 IR` y LLVM IR.
 
-### Hito 20 — `Collection`, `For Each`, `UserControls` (`.ctl`) y Eventos (`RaiseEvent` / `WithEvents`)
+### Hito 20 — `Collection`, `For Each`, `UserControls` (`.ctl`) y Eventos (`RaiseEvent` / `WithEvents`) `[COMPLETADO]`
 *Objetivo: Completar el modelo orientado a objetos y componentes visuales propios de ViBa7.*
 - Implementación de `VBA.Collection` (`Add`, `Item`, `Count`, `Remove`, `_NewEnum` / `IEnumVARIANT`) y bucle `For Each ... In ...` sobre colecciones y arreglos.
 - Soporte completo de eventos en clases y formularios: `Event`, `RaiseEvent`, variables `WithEvents` y despacho por sink interno.
 - Compilación de `UserControl` (`.ctl`) en proyectos nuevos: composición de controles hijos, propiedades `Property Get/Let/Set`, ciclo de vida (`Initialize`, `InitProperties`, `ReadProperties`, `WriteProperties`, `Resize`, `Terminate`), `PropertyBag`, `Ambient` y `Extender`.
 
-### Hito 21 — I/O de Archivos Clásico y Biblioteca Estándar ViBa7
+### Hito 21 — I/O de Archivos Clásico y Biblioteca Estándar ViBa7 `[COMPLETADO]`
 *Objetivo: Completar las operaciones de consola, archivos y utilidades estándar.*
 - I/O de archivos: `Open ... For Input/Output/Append/Binary/Random As #n`, `Close`, `FreeFile`, `Print #`, `Write #`, `Line Input #`, `Input #`, `Get #`, `Put #`, `EOF`, `LOF`, `Loc`, `Seek`.
 - Ampliación de controles intrínsecos en `vb7_runtime` y `controls.rs`: `ListBox`, `ComboBox`, `PictureBox`, `HScrollBar`, `VScrollBar`, `Shape`, `Line`, `Menu` (desde `.frm` `Begin VB.Menu`), `Control Arrays` (`Index`).

@@ -266,6 +266,54 @@ impl IrPrinter {
             IrInstruction::AddressOf { dest, func_name } => {
                 format!("%{} = ADDRESS_OF \"{}\"", dest, func_name)
             }
+            IrInstruction::EventSubscribe {
+                sender,
+                event_name,
+                receiver,
+                handler_name,
+            } => {
+                format!(
+                    "EVENT_SUBSCRIBE {}, \"{}\", recv={}, handler=\"{}\"",
+                    Self::print_operand(sender),
+                    event_name,
+                    Self::print_operand(receiver),
+                    handler_name
+                )
+            }
+            IrInstruction::RaiseEvent {
+                sender,
+                event_name,
+                args,
+                ..
+            } => {
+                let args_str = args
+                    .iter()
+                    .map(Self::print_operand)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "RAISE_EVENT {}, \"{}\", [{}]",
+                    Self::print_operand(sender),
+                    event_name,
+                    args_str
+                )
+            }
+            IrInstruction::FileBlockIo {
+                is_put,
+                file_num,
+                pos,
+                target,
+                byte_size,
+            } => {
+                format!(
+                    "FILE_{}_BYTES #{}, pos={}, target={}, size={}",
+                    if *is_put { "PUT" } else { "GET" },
+                    Self::print_operand(file_num),
+                    Self::print_operand(pos),
+                    Self::print_operand(target),
+                    byte_size
+                )
+            }
         }
     }
 

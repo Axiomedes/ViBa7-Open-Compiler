@@ -36,11 +36,20 @@ pub struct ClassProperty {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClassEvent {
+    pub name: String,
+    pub param_types: Vec<VbType>,
+    pub param_by_val: Vec<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClassLayout {
     pub name: String,
     pub fields: Vec<ClassField>,
     pub methods: HashMap<String, ClassMethod>,
     pub properties: HashMap<String, ClassProperty>,
+    #[serde(default)]
+    pub events: HashMap<String, ClassEvent>,
     pub has_initialize: bool,
     pub has_terminate: bool,
     pub total_size: usize,
@@ -97,6 +106,7 @@ impl ClassLayout {
             fields,
             methods: HashMap::new(),
             properties: HashMap::new(),
+            events: HashMap::new(),
             has_initialize: false,
             has_terminate: false,
             total_size,
@@ -114,5 +124,9 @@ impl ClassLayout {
 
     pub fn find_property(&self, name: &str) -> Option<&ClassProperty> {
         self.properties.get(&name.to_ascii_uppercase())
+    }
+
+    pub fn find_event(&self, name: &str) -> Option<&ClassEvent> {
+        self.events.get(&name.to_ascii_uppercase())
     }
 }

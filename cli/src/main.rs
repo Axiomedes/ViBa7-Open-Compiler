@@ -501,6 +501,19 @@ fn compile_single_source_file(
             desugared
         };
         (full_code, form_name)
+    } else if ext == "ctl" {
+        let uc_mod = vb6_project::CTLLoader::parse(&content, source_path);
+        let desugared = vb6_project::CTLDesugarer::desugar(&uc_mod);
+        let uc_name = uc_mod.name.clone();
+        let full_code = if !uc_mod.code.to_ascii_lowercase().contains("sub main") {
+            format!(
+                "{}\nPublic Sub Main()\n    Dim uc As New {}\n    uc.Show\nEnd Sub\n",
+                desugared, uc_name
+            )
+        } else {
+            desugared
+        };
+        (full_code, uc_name)
     } else {
         (content, module_name.to_string())
     };
@@ -745,6 +758,28 @@ fn compile_vbp_project(
                     line: 1,
                     column: 1,
                     message: format!("Failed parsing form {}: {}", f.name, e),
+                }],
+                files_compiled,
+                total_lines,
+            )
+        })?;
+        combined_declarations.append(&mut ast.declarations);
+    }
+
+    for uc in &project.user_controls {
+        files_compiled += 1;
+        total_lines += uc.code.lines().count();
+        let desugared = vb6_project::CTLDesugarer::desugar(uc);
+        let mut ast = parse_source_with_defines(&desugared, &defines).map_err(|e| {
+            (
+                1,
+                vec![DiagnosticJson {
+                    id: "VB7C_SYN_005".to_string(),
+                    severity: "error",
+                    file: uc.path.display().to_string(),
+                    line: 1,
+                    column: 1,
+                    message: format!("Failed parsing user control {}: {}", uc.name, e),
                 }],
                 files_compiled,
                 total_lines,

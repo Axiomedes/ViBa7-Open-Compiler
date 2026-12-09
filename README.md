@@ -62,9 +62,9 @@ Compilador nativo dual-target (**Win32 PE32** y **Win64 PE32+**), independiente 
 
 ---
 
-## 🚀 Estado Actual del Desarrollo (Hitos 0 al 19 Completados)
+## 🚀 Estado Actual del Desarrollo (Hitos 0 al 21 Completados)
 
-El compilador ha completado con éxito los **Hitos 0 al 19** con **100% de pruebas unitarias y de integración pasando sin regresiones**:
+El compilador ha completado con éxito los **Hitos 0 al 21** con **100% de pruebas unitarias y de integración pasando sin regresiones**:
 
 - :white_check_mark: **Frontend Completo y Preprocesador Condicional**: Sintaxis VB6/ViBa7, `#If`/`#ElseIf`/`#Else`/`#End If`/`#Const`, constantes `Win64`/`Win32`/`VBA7`/`ViBa` y `--define`.
 - :white_check_mark: **Compilación Dual-Target (`win32` + `win64`) y Contrato `TOOLCHAIN_SPEC` v1.0**: Binario `vb7c.exe` con subcomandos `build`, `check`, `version`, salida `--format json` y emisión nativa **PE32** y **PE32+**.
@@ -74,6 +74,8 @@ El compilador ha completado con éxito los **Hitos 0 al 19** con **100% de prueb
 - :white_check_mark: **Formularios y Controles Win32 (`.frm`)**: Desazucarado a clases, controles intrínsecos (`CommandButton`, `TextBox`, `Label`, `CheckBox`, `OptionButton`, `Frame`, `Timer`, `Form`), despacho de eventos Win32 y `DoEvents`.
 - :white_check_mark: **Win32/Win64 API (`Declare PtrSafe`) y `AddressOf`**: Resolución dinámica de APIs (`kernel32`, `user32`, etc.) con `ByVal`/`ByRef` y callbacks nativos (`EnumWindows`, subclasing) con thunks `x86_stdcallcc` automáticos en Win32.
 - :white_check_mark: **Manejo de Errores Estructurado y `VBA._ErrObject`**: `On Error GoTo`, `On Error Resume Next`, `On Error GoTo 0`, `Resume`, `Resume Next`, `Resume <label>`, objeto global `Err` (`Number`, `Source`, `Description`, `HelpFile`, `HelpContext`, `LastDllError`, `Raise`, `Clear`), captura de división por cero (Error 11) y propagación entre procedimientos.
+- :white_check_mark: **`VBA.Collection`, `For Each`, Eventos y `UserControls` (`.ctl`)**: `Collection` (`Add`, `Item`, `Count`, `Remove`), `For Each ... In ...` sobre colecciones y arreglos, `Event` / `RaiseEvent` / `WithEvents` y compilación de `.ctl` con `PropertyBag`, `Ambient`, `Extender` y `PropertyChanged`.
+- :white_check_mark: **I/O de Archivos Clásico y Biblioteca Estándar ViBa7**: `Open`/`Close`/`FreeFile`/`Print #`/`Write #`/`Line Input #`/`Input #`/`Get #`/`Put #`/`EOF`/`LOF`/`Loc`/`Seek`, controles `ListBox`, `ComboBox`, `PictureBox`, `HScrollBar`, `VScrollBar`, `Shape`, `Line`, `Menu` y `Control Arrays` (`Index`), más `Format$`, `Date`/`Time`/`Now`/`DateAdd`/`DateDiff`, `MsgBox`, `InputBox`, `Shell`, `App` y `Screen`.
 
 ---
 
@@ -87,9 +89,9 @@ El compilador ha completado con éxito los **Hitos 0 al 19** con **100% de prueb
 | **17** | **Renombrado a `vb7c`, Contrato `TOOLCHAIN_SPEC` v1.0 y Dual-Target (`win32` PE32 + `win64` PE32+)** | **Completado** |
 | **18** | **Extensiones VBA7/ViBa7 (`LongPtr`, `LongLong`, `#If/#Const`, `Declare PtrSafe`, `AddressOf` + Callbacks)** | **Completado** |
 | **19** | **Manejo de Errores Estructurado (`On Error`, `Resume`) y `VBA._ErrObject`** | **Completado** |
-| **20** | **`VBA.Collection`, `For Each`, Eventos (`Event`/`RaiseEvent`/`WithEvents`) y `UserControls` (`.ctl`)** | **Siguiente** |
-| **21** | **I/O de Archivos Clásico (`Open`, `Print #`, `Get #`, `Put #`) y Biblioteca Estándar ViBa7** | Pendiente |
-| **22** | **Modos `--mode console`, `--mode dll` / `ocx` y Símbolos `--debug` (`.pdb`)** | Pendiente |
+| **20** | **`VBA.Collection`, `For Each`, Eventos (`Event`/`RaiseEvent`/`WithEvents`) y `UserControls` (`.ctl`)** | **Completado** |
+| **21** | **I/O de Archivos Clásico (`Open`, `Print #`, `Get #`, `Put #`) y Biblioteca Estándar ViBa7** | **Completado** |
+| **22** | **Modos `--mode console`, `--mode dll` / `ocx` y Símbolos `--debug` (`.pdb`)** | **Siguiente** |
 
 ### Track B — Retrocompatibilidad VB6 SP6 (Paralelo al avance de ViBa7-x86)
 - **B1:** Emisión opcional de `VBHeader` (`VB5!`) y enlace a `msvbvm60.dll!ThunRTMain` en x32.
@@ -133,13 +135,15 @@ vb7c Module1.bas --target win64 --emit-ir --emit-llvm
 ## 🧪 Ejecución de Pruebas
 
 ```powershell
-# Ejecutar toda la suite del workspace (Hitos 0 al 19)
-cargo test --workspace
+# Ejecutar toda la suite del workspace (Hitos 0 al 21)
+cargo test --workspace -- --test-threads=4
 
 # Ejecutar suites de los últimos hitos dual-arch (Win32 + Win64)
 cargo test --test milestone_17_dual_target_tests
 cargo test --test milestone_18_vba7_api_tests
 cargo test --test milestone_19_error_handling_tests
+cargo test --test milestone_20_oop_controls_tests
+cargo test --test milestone_21_file_io_stdlib_tests
 ```
 
 ---

@@ -203,6 +203,21 @@ impl LlvmEmitter {
             "vb6_form_hide" => Some(("void", &["i64"])),
             "vb6_form_close" => Some(("void", &["i64"])),
             "vb6_do_events" => Some(("i32", &[])),
+            "vb6_array_total_count" => Some(("i32", &["ptr"])),
+            "vb6_array_flat_elem_ptr" => Some(("ptr", &["ptr", "i32"])),
+            "vb6_variant_from_obj" => Some(("void", &["ptr", "ptr"])),
+            "vb6_variant_to_obj" => Some(("ptr", &["ptr"])),
+            "vb6_collection_create" => Some(("ptr", &[])),
+            "vb6_collection_add" => Some(("void", &["ptr", "ptr", "ptr", "ptr", "ptr"])),
+            "vb6_collection_item" => Some(("void", &["ptr", "ptr", "ptr"])),
+            "vb6_collection_item_by_pos" => Some(("void", &["ptr", "i32", "ptr"])),
+            "vb6_collection_count" => Some(("i32", &["ptr"])),
+            "vb6_collection_remove" => Some(("void", &["ptr", "ptr"])),
+            "vb6_propbag_create" => Some(("ptr", &[])),
+            "vb6_propbag_write" => Some(("void", &["ptr", "ptr", "ptr"])),
+            "vb6_propbag_read" => Some(("void", &["ptr", "ptr", "ptr", "ptr"])),
+            "vb6_event_subscribe" => Some(("void", &["ptr", "ptr", "ptr", "ptr"])),
+            "vb6_event_get_handler" => Some(("ptr", &["ptr", "ptr", "ptr"])),
             "vb6_control_create_button" => Some(("i64", &["i64", "ptr", "i32", "i32", "i32", "i32"])),
             "vb6_control_create_textbox" => Some(("i64", &["i64", "ptr", "i32", "i32", "i32", "i32", "i32"])),
             "vb6_control_create_label" => Some(("i64", &["i64", "ptr", "i32", "i32", "i32", "i32"])),
@@ -220,6 +235,78 @@ impl LlvmEmitter {
             "vb6_register_event_handler" => Some(("void", &["i64", "i32", "ptr", "ptr"])),
             "vb6_trigger_event" => Some(("void", &["i64", "i32"])),
             "vb6_control_trigger_click" => Some(("void", &["i64"])),
+            "vb6_file_freefile" => Some(("i32", &["i32"])),
+            "vb6_file_open" => Some(("void", &["ptr", "i32", "i32", "i32"])),
+            "vb6_file_close" => Some(("void", &["i32"])),
+            "vb6_file_print_str" => Some(("void", &["i32", "ptr"])),
+            "vb6_file_print_tab" => Some(("void", &["i32"])),
+            "vb6_file_print_newline" => Some(("void", &["i32"])),
+            "vb6_file_write_field" => Some(("void", &["i32", "ptr", "i32"])),
+            "vb6_file_eof" => Some(("i16", &["i32"])),
+            "vb6_file_lof" => Some(("i64", &["i32"])),
+            "vb6_file_loc" => Some(("i64", &["i32"])),
+            "vb6_file_seek_get" => Some(("i64", &["i32"])),
+            "vb6_file_seek_set" => Some(("void", &["i32", "i64"])),
+            "vb6_file_line_input" => Some(("ptr", &["i32"])),
+            "vb6_file_input_var" => Some(("void", &["i32", "ptr"])),
+            "vb6_file_put_bytes" => Some(("void", &["i32", "i64", "ptr", "i64"])),
+            "vb6_file_get_bytes" => Some(("void", &["i32", "i64", "ptr", "i64"])),
+            "vb6_file_put_str" => Some(("void", &["i32", "i64", "ptr"])),
+            "vb6_file_get_str" => Some(("ptr", &["i32", "i64", "i32"])),
+            "vb6_liststore_add" => Some(("i32", &["ptr", "i32", "ptr", "i32"])),
+            "vb6_liststore_remove" => Some(("void", &["ptr", "i32", "i32"])),
+            "vb6_liststore_clear" => Some(("void", &["ptr", "i32"])),
+            "vb6_liststore_count" => Some(("i32", &["ptr", "i32"])),
+            "vb6_liststore_get" => Some(("ptr", &["ptr", "i32", "i32"])),
+            "vb6_liststore_get_index" => Some(("i32", &["ptr", "i32"])),
+            "vb6_liststore_set_index" => Some(("void", &["ptr", "i32", "i32"])),
+            "vb6_liststore_get_text" => Some(("ptr", &["ptr", "i32"])),
+            "vb6_liststore_set_text" => Some(("void", &["ptr", "i32", "ptr"])),
+            "vb6_control_create_listbox" => Some(("i64", &["i64", "ptr", "i32", "i32", "i32", "i32"])),
+            "vb6_control_create_combobox" => Some(("i64", &["i64", "ptr", "ptr", "i32", "i32", "i32", "i32", "i32"])),
+            "vb6_control_create_picturebox" => Some(("i64", &["i64", "i32", "i32", "i32", "i32"])),
+            "vb6_control_create_scrollbar" => Some(("i64", &["i64", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"])),
+            "vb6_scrollbar_get_value" => Some(("i32", &["i64", "i32"])),
+            "vb6_scrollbar_set_value" => Some(("void", &["i64", "i32"])),
+            "vb6_scrollbar_set_range" => Some(("void", &["i64", "i32", "i32"])),
+            "vb6_menu_create_bar" => Some(("i64", &[])),
+            "vb6_menu_create_popup" => Some(("i64", &[])),
+            "vb6_menu_append_popup" => Some(("void", &["i64", "i64", "ptr"])),
+            "vb6_menu_append_item" => Some(("i64", &["i64", "ptr", "i32", "i32"])),
+            "vb6_form_set_menu" => Some(("void", &["i64", "i64"])),
+            "vb6_date_now" => Some(("double", &[])),
+            "vb6_date_today" => Some(("double", &[])),
+            "vb6_date_today_str" => Some(("ptr", &[])),
+            "vb6_date_time" => Some(("double", &[])),
+            "vb6_date_time_str" => Some(("ptr", &[])),
+            "vb6_timer" => Some(("double", &[])),
+            "vb6_date_serial" => Some(("double", &["i32", "i32", "i32"])),
+            "vb6_time_serial" => Some(("double", &["i32", "i32", "i32"])),
+            "vb6_date_year" => Some(("i32", &["double"])),
+            "vb6_date_month" => Some(("i32", &["double"])),
+            "vb6_date_day" => Some(("i32", &["double"])),
+            "vb6_date_hour" => Some(("i32", &["double"])),
+            "vb6_date_minute" => Some(("i32", &["double"])),
+            "vb6_date_second" => Some(("i32", &["double"])),
+            "vb6_date_add" => Some(("double", &["ptr", "double", "double"])),
+            "vb6_date_diff" => Some(("i64", &["ptr", "double", "double"])),
+            "vb6_format" => Some(("ptr", &["ptr", "ptr"])),
+            "vb6_inputbox" => Some(("ptr", &["ptr", "ptr", "ptr"])),
+            "vb6_shell" => Some(("i32", &["ptr", "i32"])),
+            "vb6_app_get_path" => Some(("ptr", &[])),
+            "vb6_app_get_exename" => Some(("ptr", &[])),
+            "vb6_app_get_title" => Some(("ptr", &[])),
+            "vb6_app_set_title" => Some(("void", &["ptr"])),
+            "vb6_app_get_major" => Some(("i32", &[])),
+            "vb6_app_get_minor" => Some(("i32", &[])),
+            "vb6_app_get_revision" => Some(("i32", &[])),
+            "vb6_app_get_hinstance" => Some(("i64", &[])),
+            "vb6_screen_get_twips_per_pixel_x" => Some(("i32", &[])),
+            "vb6_screen_get_twips_per_pixel_y" => Some(("i32", &[])),
+            "vb6_screen_get_width" => Some(("i32", &[])),
+            "vb6_screen_get_height" => Some(("i32", &[])),
+            "vb6_screen_get_mousepointer" => Some(("i32", &[])),
+            "vb6_screen_set_mousepointer" => Some(("void", &["i32"])),
             _ => None,
         }
     }
@@ -348,6 +435,21 @@ impl LlvmEmitter {
         out.push_str("declare void @vb6_form_show(i64, i32)\n");
         out.push_str("declare void @vb6_form_hide(i64)\n");
         out.push_str("declare void @vb6_form_close(i64)\n");
+        out.push_str("declare i32 @vb6_array_total_count(ptr)\n");
+        out.push_str("declare ptr @vb6_array_flat_elem_ptr(ptr, i32)\n");
+        out.push_str("declare void @vb6_variant_from_obj(ptr, ptr)\n");
+        out.push_str("declare ptr @vb6_variant_to_obj(ptr)\n");
+        out.push_str("declare ptr @vb6_collection_create()\n");
+        out.push_str("declare void @vb6_collection_add(ptr, ptr, ptr, ptr, ptr)\n");
+        out.push_str("declare void @vb6_collection_item(ptr, ptr, ptr)\n");
+        out.push_str("declare void @vb6_collection_item_by_pos(ptr, i32, ptr)\n");
+        out.push_str("declare i32 @vb6_collection_count(ptr)\n");
+        out.push_str("declare void @vb6_collection_remove(ptr, ptr)\n");
+        out.push_str("declare ptr @vb6_propbag_create()\n");
+        out.push_str("declare void @vb6_propbag_write(ptr, ptr, ptr)\n");
+        out.push_str("declare void @vb6_propbag_read(ptr, ptr, ptr, ptr)\n");
+        out.push_str("declare void @vb6_event_subscribe(ptr, ptr, ptr, ptr)\n");
+        out.push_str("declare ptr @vb6_event_get_handler(ptr, ptr, ptr)\n");
         out.push_str("declare i32 @vb6_do_events()\n");
         out.push_str("declare i64 @vb6_control_create_button(i64, ptr, i32, i32, i32, i32)\n");
         out.push_str("declare i64 @vb6_control_create_textbox(i64, ptr, i32, i32, i32, i32, i32)\n");
@@ -363,6 +465,78 @@ impl LlvmEmitter {
         out.push_str("declare void @vb6_control_set_bounds(i64, i32, i32, i32, i32)\n");
         out.push_str("declare void @vb6_control_set_visible(i64, i32)\n");
         out.push_str("declare void @vb6_control_set_enabled(i64, i32)\n");
+        out.push_str("declare i32 @vb6_file_freefile(i32)\n");
+        out.push_str("declare void @vb6_file_open(ptr, i32, i32, i32)\n");
+        out.push_str("declare void @vb6_file_close(i32)\n");
+        out.push_str("declare void @vb6_file_print_str(i32, ptr)\n");
+        out.push_str("declare void @vb6_file_print_tab(i32)\n");
+        out.push_str("declare void @vb6_file_print_newline(i32)\n");
+        out.push_str("declare void @vb6_file_write_field(i32, ptr, i32)\n");
+        out.push_str("declare i16 @vb6_file_eof(i32)\n");
+        out.push_str("declare i64 @vb6_file_lof(i32)\n");
+        out.push_str("declare i64 @vb6_file_loc(i32)\n");
+        out.push_str("declare i64 @vb6_file_seek_get(i32)\n");
+        out.push_str("declare void @vb6_file_seek_set(i32, i64)\n");
+        out.push_str("declare ptr @vb6_file_line_input(i32)\n");
+        out.push_str("declare void @vb6_file_input_var(i32, ptr)\n");
+        out.push_str("declare void @vb6_file_put_bytes(i32, i64, ptr, i64)\n");
+        out.push_str("declare void @vb6_file_get_bytes(i32, i64, ptr, i64)\n");
+        out.push_str("declare void @vb6_file_put_str(i32, i64, ptr)\n");
+        out.push_str("declare ptr @vb6_file_get_str(i32, i64, i32)\n");
+        out.push_str("declare i32 @vb6_liststore_add(ptr, i32, ptr, i32)\n");
+        out.push_str("declare void @vb6_liststore_remove(ptr, i32, i32)\n");
+        out.push_str("declare void @vb6_liststore_clear(ptr, i32)\n");
+        out.push_str("declare i32 @vb6_liststore_count(ptr, i32)\n");
+        out.push_str("declare ptr @vb6_liststore_get(ptr, i32, i32)\n");
+        out.push_str("declare i32 @vb6_liststore_get_index(ptr, i32)\n");
+        out.push_str("declare void @vb6_liststore_set_index(ptr, i32, i32)\n");
+        out.push_str("declare ptr @vb6_liststore_get_text(ptr, i32)\n");
+        out.push_str("declare void @vb6_liststore_set_text(ptr, i32, ptr)\n");
+        out.push_str("declare i64 @vb6_control_create_listbox(i64, ptr, i32, i32, i32, i32)\n");
+        out.push_str("declare i64 @vb6_control_create_combobox(i64, ptr, ptr, i32, i32, i32, i32, i32)\n");
+        out.push_str("declare i64 @vb6_control_create_picturebox(i64, i32, i32, i32, i32)\n");
+        out.push_str("declare i64 @vb6_control_create_scrollbar(i64, i32, i32, i32, i32, i32, i32, i32, i32)\n");
+        out.push_str("declare i32 @vb6_scrollbar_get_value(i64, i32)\n");
+        out.push_str("declare void @vb6_scrollbar_set_value(i64, i32)\n");
+        out.push_str("declare void @vb6_scrollbar_set_range(i64, i32, i32)\n");
+        out.push_str("declare i64 @vb6_menu_create_bar()\n");
+        out.push_str("declare i64 @vb6_menu_create_popup()\n");
+        out.push_str("declare void @vb6_menu_append_popup(i64, i64, ptr)\n");
+        out.push_str("declare i64 @vb6_menu_append_item(i64, ptr, i32, i32)\n");
+        out.push_str("declare void @vb6_form_set_menu(i64, i64)\n");
+        out.push_str("declare double @vb6_date_now()\n");
+        out.push_str("declare double @vb6_date_today()\n");
+        out.push_str("declare ptr @vb6_date_today_str()\n");
+        out.push_str("declare double @vb6_date_time()\n");
+        out.push_str("declare ptr @vb6_date_time_str()\n");
+        out.push_str("declare double @vb6_timer()\n");
+        out.push_str("declare double @vb6_date_serial(i32, i32, i32)\n");
+        out.push_str("declare double @vb6_time_serial(i32, i32, i32)\n");
+        out.push_str("declare i32 @vb6_date_year(double)\n");
+        out.push_str("declare i32 @vb6_date_month(double)\n");
+        out.push_str("declare i32 @vb6_date_day(double)\n");
+        out.push_str("declare i32 @vb6_date_hour(double)\n");
+        out.push_str("declare i32 @vb6_date_minute(double)\n");
+        out.push_str("declare i32 @vb6_date_second(double)\n");
+        out.push_str("declare double @vb6_date_add(ptr, double, double)\n");
+        out.push_str("declare i64 @vb6_date_diff(ptr, double, double)\n");
+        out.push_str("declare ptr @vb6_format(ptr, ptr)\n");
+        out.push_str("declare ptr @vb6_inputbox(ptr, ptr, ptr)\n");
+        out.push_str("declare i32 @vb6_shell(ptr, i32)\n");
+        out.push_str("declare ptr @vb6_app_get_path()\n");
+        out.push_str("declare ptr @vb6_app_get_exename()\n");
+        out.push_str("declare ptr @vb6_app_get_title()\n");
+        out.push_str("declare void @vb6_app_set_title(ptr)\n");
+        out.push_str("declare i32 @vb6_app_get_major()\n");
+        out.push_str("declare i32 @vb6_app_get_minor()\n");
+        out.push_str("declare i32 @vb6_app_get_revision()\n");
+        out.push_str("declare i64 @vb6_app_get_hinstance()\n");
+        out.push_str("declare i32 @vb6_screen_get_twips_per_pixel_x()\n");
+        out.push_str("declare i32 @vb6_screen_get_twips_per_pixel_y()\n");
+        out.push_str("declare i32 @vb6_screen_get_width()\n");
+        out.push_str("declare i32 @vb6_screen_get_height()\n");
+        out.push_str("declare i32 @vb6_screen_get_mousepointer()\n");
+        out.push_str("declare void @vb6_screen_set_mousepointer(i32)\n");
         out.push_str("declare void @vb6_register_event_handler(i64, i32, ptr, ptr)\n");
         out.push_str("declare void @vb6_trigger_event(i64, i32)\n");
         out.push_str("declare void @vb6_control_trigger_click(i64)\n\n");
@@ -552,6 +726,26 @@ impl LlvmEmitter {
                     check_op(idx);
                 }
             }
+            IrInstruction::EventSubscribe { sender, event_name, receiver, .. } => {
+                check_op(sender);
+                check_op(receiver);
+                if !string_constants.contains_key(event_name) {
+                    let name = format!("@.str.{}", str_counter);
+                    *str_counter += 1;
+                    string_constants.insert(event_name.clone(), name);
+                }
+            }
+            IrInstruction::RaiseEvent { sender, event_name, args, .. } => {
+                check_op(sender);
+                for arg in args {
+                    check_op(arg);
+                }
+                if !string_constants.contains_key(event_name) {
+                    let name = format!("@.str.{}", str_counter);
+                    *str_counter += 1;
+                    string_constants.insert(event_name.clone(), name);
+                }
+            }
             _ => {}
         }
     }
@@ -677,6 +871,9 @@ impl LlvmEmitter {
                         fallible_temp_slots
                             .insert(*dest, self.llvm_type_for_target(result_type).to_string());
                     }
+                    IrInstruction::FileBlockIo { .. } => {
+                        err_enabled = true;
+                    }
                     IrInstruction::Call {
                         dest,
                         name,
@@ -685,9 +882,10 @@ impl LlvmEmitter {
                     } => {
                         if name == "vb6_err_raise" {
                             err_enabled = true;
-                        } else if !name.starts_with("vb6_")
+                        } else if (!name.starts_with("vb6_")
                             && !name.eq_ignore_ascii_case("MsgBox")
-                            && !externals_map.contains_key(&name.to_ascii_uppercase())
+                            && !externals_map.contains_key(&name.to_ascii_uppercase()))
+                            || is_fallible_runtime_call(name)
                         {
                             err_enabled = true;
                             if let Some(d) = dest {
@@ -1271,7 +1469,14 @@ impl LlvmEmitter {
                         "  %t{} = select i1 %cmp{}, i16 -1, i16 0\n",
                         dest, dest
                     ));
-                } else if left_ty == "float" || left_ty == "double" {
+                } else if left_ty == "float" || left_ty == "double" || right_ty == "float" || right_ty == "double" {
+                    let target_fty = if left_ty == "double" || right_ty == "double" {
+                        "double"
+                    } else {
+                        "float"
+                    };
+                    let (l_f, _) = cast_arg(&left_val, &left_ty, target_fty, out, branch_counter);
+                    let (r_f, _) = cast_arg(&right_val, &right_ty, target_fty, out, branch_counter);
                     let fcmp_op = match op {
                         IrCompareOp::Equal => "oeq",
                         IrCompareOp::NotEqual => "one",
@@ -1283,13 +1488,24 @@ impl LlvmEmitter {
                     };
                     out.push_str(&format!(
                         "  %cmp{} = fcmp {} {} {}, {}\n",
-                        dest, fcmp_op, left_ty, left_val, right_val
+                        dest, fcmp_op, target_fty, l_f, r_f
                     ));
                     out.push_str(&format!(
                         "  %t{} = select i1 %cmp{}, i16 -1, i16 0\n",
                         dest, dest
                     ));
                 } else {
+                    let target_ity = if left_ty == "i64" || right_ty == "i64" {
+                        "i64"
+                    } else if left_ty == "i32" || right_ty == "i32" {
+                        "i32"
+                    } else if left_ty == "i16" || right_ty == "i16" {
+                        "i16"
+                    } else {
+                        left_ty.as_str()
+                    };
+                    let (l_i, _) = cast_arg(&left_val, &left_ty, target_ity, out, branch_counter);
+                    let (r_i, _) = cast_arg(&right_val, &right_ty, target_ity, out, branch_counter);
                     let cmp_op = match op {
                         IrCompareOp::Equal => "eq",
                         IrCompareOp::NotEqual => "ne",
@@ -1301,7 +1517,7 @@ impl LlvmEmitter {
                     };
                     out.push_str(&format!(
                         "  %cmp{} = icmp {} {} {}, {}\n",
-                        dest, cmp_op, left_ty, left_val, right_val
+                        dest, cmp_op, target_ity, l_i, r_i
                     ));
                     out.push_str(&format!(
                         "  %t{} = select i1 %cmp{}, i16 -1, i16 0\n",
@@ -1347,18 +1563,28 @@ impl LlvmEmitter {
                         "null".to_string()
                     };
 
-                    let title_str = if let Some(arg1) = args.get(1) {
-                        let (val, _) = self.format_operand(arg1, local_types, global_types, temp_types, string_constants);
-                        val
+                    let (title_str, buttons_str) = if let Some(arg1) = args.get(1) {
+                        let (val1, ty1) = self.format_operand(arg1, local_types, global_types, temp_types, string_constants);
+                        if ty1 == "ptr" {
+                            let b = if let Some(arg2) = args.get(2) {
+                                let (val2, _) = self.format_operand(arg2, local_types, global_types, temp_types, string_constants);
+                                val2
+                            } else {
+                                "0".to_string()
+                            };
+                            (val1, b)
+                        } else {
+                            let (b_cast, _) = cast_arg(&val1, &ty1, "i32", out, branch_counter);
+                            let t = if let Some(arg2) = args.get(2) {
+                                let (val2, _) = self.format_operand(arg2, local_types, global_types, temp_types, string_constants);
+                                val2
+                            } else {
+                                "null".to_string()
+                            };
+                            (t, b_cast)
+                        }
                     } else {
-                        "null".to_string()
-                    };
-
-                    let buttons_str = if let Some(arg2) = args.get(2) {
-                        let (val, _) = self.format_operand(arg2, local_types, global_types, temp_types, string_constants);
-                        val
-                    } else {
-                        "0".to_string()
+                        ("null".to_string(), "0".to_string())
                     };
 
                     if let Some(dest_id) = dest {
@@ -1479,6 +1705,14 @@ impl LlvmEmitter {
                     }
                     if let Some((_, param_types)) = sig_opt {
                         if let Some(&expected_ty) = param_types.get(i) {
+                            if expected_ty == "ptr" && arg_ty == "[24 x i8]" {
+                                *branch_counter += 1;
+                                let slot = format!("%var_arg_slot_{}", branch_counter);
+                                out.push_str(&format!("  {} = alloca [24 x i8], align 8\n", slot));
+                                out.push_str(&format!("  store [24 x i8] {}, ptr {}\n", arg_val, slot));
+                                args_formatted.push(format!("ptr {}", slot));
+                                continue;
+                            }
                             let (cast_val, final_ty) = cast_arg(&arg_val, &arg_ty, expected_ty, out, branch_counter);
                             args_formatted.push(format!("{} {}", final_ty, cast_val));
                             continue;
@@ -1487,9 +1721,35 @@ impl LlvmEmitter {
                     args_formatted.push(format!("{} {}", arg_ty, arg_val));
                 }
 
-                let is_user_call = !name.starts_with("vb6_")
+                if name == "vb6_collection_item"
+                    || name == "vb6_collection_item_by_pos"
+                    || name == "vb6_propbag_read"
+                    || name == "vb6_file_input_var"
+                {
+                    *branch_counter += 1;
+                    let out_slot = format!("%var_out_slot_{}", branch_counter);
+                    out.push_str(&format!("  {} = alloca [24 x i8], align 8\n", out_slot));
+                    out.push_str(&format!("  call void @vb6_variant_init(ptr {})\n", out_slot));
+                    args_formatted.push(format!("ptr {}", out_slot));
+                    out.push_str(&format!(
+                        "  call void @{}({})\n",
+                        name,
+                        args_formatted.join(", ")
+                    ));
+                    if let Some(dest_id) = dest {
+                        temp_types.insert(*dest_id, "[24 x i8]".to_string());
+                        out.push_str(&format!(
+                            "  %t{} = load [24 x i8], ptr {}\n",
+                            dest_id, out_slot
+                        ));
+                    }
+                    return;
+                }
+
+                let is_user_call = (!name.starts_with("vb6_")
                     && !name.eq_ignore_ascii_case("MsgBox")
-                    && !externals_map.contains_key(&name.to_ascii_uppercase());
+                    && !externals_map.contains_key(&name.to_ascii_uppercase()))
+                    || is_fallible_runtime_call(name);
 
                 if err_ctx.enabled && name == "vb6_err_raise" {
                     let rid = (err_ctx.resume_conts.len() + 1) as i32;
@@ -1641,6 +1901,9 @@ impl LlvmEmitter {
                         VbType::String => {
                             out.push_str(&format!("  call void @vb6_variant_from_str(ptr %var_dest_slot_{}, ptr {})\n", c_id, src_val));
                         }
+                        VbType::Class(_) | VbType::Object => {
+                            out.push_str(&format!("  call void @vb6_variant_from_obj(ptr %var_dest_slot_{}, ptr {})\n", c_id, src_val));
+                        }
                         VbType::Variant => {
                             out.push_str(&format!("  %var_src_slot_{} = alloca [24 x i8], align 8\n", c_id));
                             out.push_str(&format!("  store [24 x i8] {}, ptr %var_src_slot_{}\n", src_val, c_id));
@@ -1687,6 +1950,10 @@ impl LlvmEmitter {
                         }
                         VbType::String => {
                             out.push_str(&format!("  %t{} = call ptr @vb6_variant_to_str(ptr %var_src_slot_{})\n", dest, c_id));
+                        }
+                        VbType::Class(_) | VbType::Object => {
+                            out.push_str(&format!("  %t{} = call ptr @vb6_variant_to_obj(ptr %var_src_slot_{})\n", dest, c_id));
+                            temp_types.insert(*dest, "ptr".to_string());
                         }
                         _ => {
                             out.push_str(&format!("  %t{} = call i32 @vb6_variant_to_i32(ptr %var_src_slot_{})\n", dest, c_id));
@@ -2295,26 +2562,34 @@ impl LlvmEmitter {
                 }
             }
             IrInstruction::NewObject { dest, class_name } => {
-                let layout = class_layouts.get(&class_name.to_ascii_uppercase());
-                let total_size = layout.map(|l| l.total_size).unwrap_or(8);
-                let has_init = layout.map(|l| l.has_initialize).unwrap_or(false);
-                let has_term = layout.map(|l| l.has_terminate).unwrap_or(false);
-                let term_fn = if has_term {
-                    format!("@\"{}__Class_Terminate\"", class_name)
+                if class_name.eq_ignore_ascii_case("Collection") {
+                    out.push_str(&format!("  %t{} = call ptr @vb6_collection_create()\n", dest));
+                    temp_types.insert(*dest, "ptr".to_string());
+                } else if class_name.eq_ignore_ascii_case("PropertyBag") {
+                    out.push_str(&format!("  %t{} = call ptr @vb6_propbag_create()\n", dest));
+                    temp_types.insert(*dest, "ptr".to_string());
                 } else {
-                    "null".to_string()
-                };
-                out.push_str(&format!(
-                    "  %t{} = call ptr @vb6_object_create(i64 {}, ptr {})\n",
-                    dest, total_size, term_fn
-                ));
-                if has_init {
+                    let layout = class_layouts.get(&class_name.to_ascii_uppercase());
+                    let total_size = layout.map(|l| l.total_size).unwrap_or(8);
+                    let has_init = layout.map(|l| l.has_initialize).unwrap_or(false);
+                    let has_term = layout.map(|l| l.has_terminate).unwrap_or(false);
+                    let term_fn = if has_term {
+                        format!("@\"{}__Class_Terminate\"", class_name)
+                    } else {
+                        "null".to_string()
+                    };
                     out.push_str(&format!(
-                        "  call void @\"{}__Class_Initialize\"(ptr %t{})\n",
-                        class_name, dest
+                        "  %t{} = call ptr @vb6_object_create(i64 {}, ptr {})\n",
+                        dest, total_size, term_fn
                     ));
+                    if has_init {
+                        out.push_str(&format!(
+                            "  call void @\"{}__Class_Initialize\"(ptr %t{})\n",
+                            class_name, dest
+                        ));
+                    }
+                    temp_types.insert(*dest, "ptr".to_string());
                 }
-                temp_types.insert(*dest, "ptr".to_string());
             }
             IrInstruction::AddRef { object } => {
                 let (obj_val, _) = self.format_operand(object, local_types, global_types, temp_types, string_constants);
@@ -2373,6 +2648,114 @@ impl LlvmEmitter {
                     ));
                 }
             }
+            IrInstruction::EventSubscribe {
+                sender,
+                event_name,
+                receiver,
+                handler_name,
+            } => {
+                let (sender_val, _) = self.format_operand(sender, local_types, global_types, temp_types, string_constants);
+                let (recv_val, _) = self.format_operand(receiver, local_types, global_types, temp_types, string_constants);
+                let ev_sym = string_constants.get(event_name).map(|s| s.as_str()).unwrap_or("null");
+                out.push_str(&format!(
+                    "  call void @vb6_event_subscribe(ptr {}, ptr {}, ptr {}, ptr @\"{}\")\n",
+                    sender_val, ev_sym, recv_val, handler_name
+                ));
+            }
+            IrInstruction::RaiseEvent {
+                sender,
+                event_name,
+                args,
+                param_types,
+            } => {
+                *branch_counter += 1;
+                let c_id = *branch_counter;
+                let (sender_val, _) = self.format_operand(sender, local_types, global_types, temp_types, string_constants);
+                let ev_sym = string_constants.get(event_name).map(|s| s.as_str()).unwrap_or("null");
+                let recv_slot = format!("%ev_recv_slot_{}", c_id);
+                let fn_ptr = format!("%ev_fn_{}", c_id);
+                let has_fn = format!("%ev_has_fn_{}", c_id);
+                let call_lbl = format!("ev_call_{}", c_id);
+                let cls_lbl = format!("ev_cls_{}", c_id);
+                let mod_lbl = format!("ev_mod_{}", c_id);
+                let done_lbl = format!("ev_done_{}", c_id);
+
+                out.push_str(&format!("  {} = alloca ptr, align 8\n", recv_slot));
+                out.push_str(&format!("  store ptr null, ptr {}\n", recv_slot));
+                out.push_str(&format!(
+                    "  {} = call ptr @vb6_event_get_handler(ptr {}, ptr {}, ptr {})\n",
+                    fn_ptr, sender_val, ev_sym, recv_slot
+                ));
+                out.push_str(&format!("  {} = icmp ne ptr {}, null\n", has_fn, fn_ptr));
+                out.push_str(&format!("  br i1 {}, label %{}, label %{}\n", has_fn, call_lbl, done_lbl));
+
+                out.push_str(&format!("{}:\n", call_lbl));
+                let recv_val = format!("%ev_recv_{}", c_id);
+                let has_recv = format!("%ev_has_recv_{}", c_id);
+                out.push_str(&format!("  {} = load ptr, ptr {}\n", recv_val, recv_slot));
+                out.push_str(&format!("  {} = icmp ne ptr {}, null\n", has_recv, recv_val));
+
+                let mut formatted_args = Vec::with_capacity(args.len());
+                for (i, arg) in args.iter().enumerate() {
+                    let (aval, aty) = self.format_operand(arg, local_types, global_types, temp_types, string_constants);
+                    if let Some(pt) = param_types.get(i) {
+                        let expected_ty = self.llvm_type_for_target(pt);
+                        let (cval, fty) = cast_arg(&aval, &aty, expected_ty, out, branch_counter);
+                        formatted_args.push(format!("{} {}", fty, cval));
+                    } else {
+                        formatted_args.push(format!("{} {}", aty, aval));
+                    }
+                }
+
+                out.push_str(&format!("  br i1 {}, label %{}, label %{}\n", has_recv, cls_lbl, mod_lbl));
+
+                out.push_str(&format!("{}:\n", cls_lbl));
+                if formatted_args.is_empty() {
+                    out.push_str(&format!("  call void {}(ptr {})\n", fn_ptr, recv_val));
+                } else {
+                    out.push_str(&format!("  call void {}(ptr {}, {})\n", fn_ptr, recv_val, formatted_args.join(", ")));
+                }
+                out.push_str(&format!("  br label %{}\n", done_lbl));
+
+                out.push_str(&format!("{}:\n", mod_lbl));
+                out.push_str(&format!("  call void {}({})\n", fn_ptr, formatted_args.join(", ")));
+                out.push_str(&format!("  br label %{}\n", done_lbl));
+
+                out.push_str(&format!("{}:\n", done_lbl));
+            }
+            IrInstruction::FileBlockIo {
+                is_put,
+                file_num,
+                pos,
+                target,
+                byte_size,
+            } => {
+                let (fn_val, fn_ty) = self.format_operand(file_num, local_types, global_types, temp_types, string_constants);
+                let (fn_i32, _) = cast_arg(&fn_val, &fn_ty, "i32", out, branch_counter);
+                let (pos_val, pos_ty) = self.format_operand(pos, local_types, global_types, temp_types, string_constants);
+                let (pos_i64, _) = cast_arg(&pos_val, &pos_ty, "i64", out, branch_counter);
+                let data_ptr = self.format_base_ptr(target, byref_params, out, branch_counter);
+                let rt_fn = if *is_put { "vb6_file_put_bytes" } else { "vb6_file_get_bytes" };
+                out.push_str(&format!(
+                    "  call void @{}(i32 {}, i64 {}, ptr {}, i64 {})\n",
+                    rt_fn, fn_i32, pos_i64, data_ptr, byte_size
+                ));
+                if err_ctx.enabled {
+                    *branch_counter += 1;
+                    let c_id = *branch_counter;
+                    let rid = (err_ctx.resume_conts.len() + 1) as i32;
+                    let cont_lbl = format!("__err_cont_{}", rid);
+                    let trap_lbl = format!("__err_trap_{}", c_id);
+                    err_ctx.resume_conts.push((rid, cont_lbl.clone()));
+                    out.push_str(&format!("  %ehas_{} = call i32 @vb6_err_has_error()\n", c_id));
+                    out.push_str(&format!("  %ecnd_{} = icmp ne i32 %ehas_{}, 0\n", c_id, c_id));
+                    out.push_str(&format!("  br i1 %ecnd_{}, label %{}, label %{}\n", c_id, trap_lbl, cont_lbl));
+                    out.push_str(&format!("{}:\n", trap_lbl));
+                    out.push_str(&format!("  store i32 {}, ptr %\"__resume_id\"\n", rid));
+                    out.push_str("  br label %__err_dispatch\n");
+                    out.push_str(&format!("{}:\n", cont_lbl));
+                }
+            }
             _ => {}
         }
     }
@@ -2421,7 +2804,10 @@ impl LlvmEmitter {
                     let val = if *b { "-1" } else { "0" };
                     (val.to_string(), "i16".to_string())
                 }
-                IrConstant::Date(_) => ("0.0".to_string(), "double".to_string()),
+                IrConstant::Date(d) => (
+                    format!("{:.12}", parse_vb_date_literal_to_ole_f64(d)),
+                    "double".to_string(),
+                ),
                 IrConstant::Empty => {
                     ("zeroinitializer".to_string(), "[24 x i8]".to_string())
                 }
@@ -2430,6 +2816,97 @@ impl LlvmEmitter {
                 }
             },
         }
+    }
+}
+
+fn is_fallible_runtime_call(name: &str) -> bool {
+    matches!(
+        name,
+        "vb6_file_open"
+            | "vb6_file_print_str"
+            | "vb6_file_print_tab"
+            | "vb6_file_print_newline"
+            | "vb6_file_write_field"
+            | "vb6_file_line_input"
+            | "vb6_file_seek_set"
+            | "vb6_file_put_str"
+            | "vb6_file_get_str"
+            | "vb6_shell"
+            | "vb6_collection_add"
+            | "vb6_collection_remove"
+            | "vb6_liststore_remove"
+    )
+}
+
+fn civil_to_ole_days(year: i32, month: i32, day: i32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u32;
+    let m = month as u32;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u32) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days_from_1970 = (era as i64) * 146097 + (doe as i64) - 719468;
+    days_from_1970 + 25569
+}
+
+fn parse_vb_date_literal_to_ole_f64(raw: &str) -> f64 {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut date_days: Option<i64> = None;
+    let mut time_secs: f64 = 0.0;
+    let mut is_pm = false;
+    let mut is_am = false;
+
+    for part in &parts {
+        if part.eq_ignore_ascii_case("PM") {
+            is_pm = true;
+        } else if part.eq_ignore_ascii_case("AM") {
+            is_am = true;
+        } else if part.contains('/') || part.contains('-') {
+            let sep = if part.contains('/') { '/' } else { '-' };
+            let nums: Vec<i32> = part.split(sep).filter_map(|x| x.parse::<i32>().ok()).collect();
+            if nums.len() == 3 {
+                let (mut y, m, d) = if nums[0] > 31 {
+                    (nums[0], nums[1], nums[2])
+                } else {
+                    (nums[2], nums[0], nums[1])
+                };
+                if (0..=29).contains(&y) {
+                    y += 2000;
+                } else if (30..=99).contains(&y) {
+                    y += 1900;
+                }
+                date_days = Some(civil_to_ole_days(y, m, d));
+            }
+        } else if part.contains(':') {
+            let tnums: Vec<i32> = part.split(':').filter_map(|x| x.parse::<i32>().ok()).collect();
+            if !tnums.is_empty() {
+                let mut h = tnums[0];
+                let m = *tnums.get(1).unwrap_or(&0);
+                let s = *tnums.get(2).unwrap_or(&0);
+                if trimmed.to_ascii_uppercase().ends_with("PM") && h < 12 {
+                    h += 12;
+                } else if trimmed.to_ascii_uppercase().ends_with("AM") && h == 12 {
+                    h = 0;
+                }
+                time_secs = (h as f64) * 3600.0 + (m as f64) * 60.0 + (s as f64);
+            }
+        }
+    }
+    if is_pm && time_secs < 12.0 * 3600.0 && !trimmed.to_ascii_uppercase().ends_with("PM") {
+        time_secs += 12.0 * 3600.0;
+    } else if is_am && time_secs >= 12.0 * 3600.0 && time_secs < 13.0 * 3600.0 {
+        time_secs -= 12.0 * 3600.0;
+    }
+
+    let frac = time_secs / 86400.0;
+    match date_days {
+        Some(days) if days < 0 => (days as f64) - frac,
+        Some(days) => (days as f64) + frac,
+        None => frac,
     }
 }
 

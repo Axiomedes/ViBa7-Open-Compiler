@@ -7,6 +7,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdint.h>
+#include <math.h>
 
 void vb6_init(void) {
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -51,7 +52,11 @@ static const char* vb6_err_default_description(int32_t number) {
         case 13: return "Type mismatch";
         case 52: return "Bad file name or number";
         case 53: return "File not found";
+        case 54: return "Bad file mode";
+        case 55: return "File already open";
         case 58: return "File already exists";
+        case 62: return "Input past end of file";
+        case 67: return "Too many files";
         case 75: return "Path/File access error";
         case 76: return "Path not found";
         case 91: return "Object variable or With block variable not set";
@@ -157,8 +162,12 @@ void vb6_err_unhandled(void) {
 }
 
 int vb6_msgbox(const char* prompt, const char* title, unsigned int buttons) {
-    if (!title) {
-        title = "VB6 Application";
+    const char* mock = getenv("VB7_MSGBOX_MOCK");
+    if (mock && mock[0] != '\0') {
+        return atoi(mock);
+    }
+    if (!title || title[0] == '\0') {
+        title = "ViBa7 Application";
     }
     if (!prompt) {
         prompt = "";
@@ -1045,17 +1054,18 @@ void vb6_debug_print_variant(const Vb6Variant* v) {
 }
 
 // Memory and UDT helpers
-void vb6_memory_copy(void* dest, const void* src, size_t size) {
+void vb6_memory_copy(void* dest, const void* src, uint64_t size) {
     if (!dest || !src || size == 0) return;
-    memcpy(dest, src, size);
+    memcpy(dest, src, (size_t)size);
 }
 
-void vb6_memory_zero(void* dest, size_t size) {
+void vb6_memory_zero(void* dest, uint64_t size) {
     if (!dest || size == 0) return;
-    memset(dest, 0, size);
+    memset(dest, 0, (size_t)size);
 }
 
-void vb6_fixed_str_set(char* dest, size_t fixed_len, const char* src) {
+void vb6_fixed_str_set(char* dest, uint64_t fixed_len_u64, const char* src) {
+    size_t fixed_len = (size_t)fixed_len_u64;
     if (!dest || fixed_len == 0) return;
     size_t src_len = src ? strlen(src) : 0;
     if (src_len >= fixed_len) {
@@ -1068,7 +1078,8 @@ void vb6_fixed_str_set(char* dest, size_t fixed_len, const char* src) {
     }
 }
 
-char* vb6_fixed_str_get(const char* src, size_t fixed_len) {
+char* vb6_fixed_str_get(const char* src, uint64_t fixed_len_u64) {
+    size_t fixed_len = (size_t)fixed_len_u64;
     char* res = (char*)malloc(fixed_len + 1);
     if (!res) return NULL;
     if (src && fixed_len > 0) {
@@ -1089,7 +1100,8 @@ typedef struct {
     void (*terminate_fn)(void*);
 } Vb6ObjectHeader;
 
-void* vb6_object_create(size_t size, void (*terminate_fn)(void*)) {
+void* vb6_object_create(uint64_t size_u64, void (*terminate_fn)(void*)) {
+    size_t size = (size_t)size_u64;
     size_t total = sizeof(Vb6ObjectHeader) + size;
     Vb6ObjectHeader* header = (Vb6ObjectHeader*)malloc(total);
     if (!header) return NULL;
@@ -1143,7 +1155,7 @@ typedef struct {
     void* target; // object pointer (this)
 } Vb6EventHandler;
 
-#define MAX_EVENT_HANDLERS 256
+#define MAX_EVENT_HANDLERS 1024
 static Vb6EventHandler s_handlers[MAX_EVENT_HANDLERS];
 static int s_handler_count = 0;
 
@@ -1192,11 +1204,52 @@ static LRESULT CALLBACK Vb6FormWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
             HWND child = (HWND)lParam;
             WORD notify_code = HIWORD(wParam);
             if (child) {
-                if (notify_code == BN_CLICKED) {
+                char cls_name[32];
+                cls_name[0] = '\0';
+                GetClassNameA(child, cls_name, sizeof(cls_name));
+                if (_stricmp(cls_name, "LISTBOX") == 0) {
+                    if (notify_code == LBN_SELCHANGE) {
+                        vb6_trigger_event((void*)child, VB6_EVENT_CLICK);
+                    }
+                } else if (_stricmp(cls_name, "COMBOBOX") == 0) {
+                    if (notify_code == CBN_SELCHANGE) {
+                        vb6_trigger_event((void*)child, VB6_EVENT_CLICK);
+                    } else if (notify_code == CBN_EDITCHANGE) {
+                        vb6_trigger_event((void*)child, VB6_EVENT_CHANGE);
+                    }
+                } else if (notify_code == BN_CLICKED) {
                     vb6_trigger_event((void*)child, VB6_EVENT_CLICK);
                 } else if (notify_code == EN_CHANGE) {
                     vb6_trigger_event((void*)child, VB6_EVENT_CHANGE);
                 }
+            } else if (notify_code == 0) {
+                WORD menu_id = LOWORD(wParam);
+                vb6_trigger_event((void*)(intptr_t)menu_id, VB6_EVENT_CLICK);
+            }
+            break;
+        }
+        case WM_HSCROLL:
+        case WM_VSCROLL: {
+            HWND sb = (HWND)lParam;
+            if (sb) {
+                int min_pos = 0, max_pos = 100;
+                GetScrollRange(sb, SB_CTL, &min_pos, &max_pos);
+                int pos = GetScrollPos(sb, SB_CTL);
+                switch (LOWORD(wParam)) {
+                    case SB_LINELEFT:  pos -= 1; break;
+                    case SB_LINERIGHT: pos += 1; break;
+                    case SB_PAGELEFT:  pos -= 10; break;
+                    case SB_PAGERIGHT: pos += 10; break;
+                    case SB_THUMBPOSITION:
+                    case SB_THUMBTRACK:
+                        pos = (int)(short)HIWORD(wParam);
+                        break;
+                    default: break;
+                }
+                if (pos < min_pos) pos = min_pos;
+                if (pos > max_pos) pos = max_pos;
+                SetScrollPos(sb, SB_CTL, pos, TRUE);
+                vb6_trigger_event((void*)sb, VB6_EVENT_CHANGE);
             }
             break;
         }
@@ -1463,5 +1516,1586 @@ void vb6_control_trigger_click(void* hwnd) {
     }
 }
 
+// ============================================================================
+// Hito 20: Array Flat Iteration, VBA.Collection, PropertyBag & Event Sink
+// ============================================================================
+
+int32_t vb6_array_total_count(void* arr_ptr) {
+    Vb6Array* arr = (Vb6Array*)arr_ptr;
+    if (!arr || !arr->data || arr->dims <= 0) return 0;
+    int32_t total = 1;
+    for (int i = 0; i < arr->dims; i++) {
+        total *= arr->bounds[i].count;
+    }
+    return total;
+}
+
+void* vb6_array_flat_elem_ptr(void* arr_ptr, int32_t flat_idx) {
+    Vb6Array* arr = (Vb6Array*)arr_ptr;
+    if (!arr || !arr->data || flat_idx < 0) return NULL;
+    return (char*)arr->data + ((size_t)flat_idx * (size_t)arr->elem_size);
+}
+
+void vb6_variant_from_obj(Vb6Variant* v, void* obj) {
+    if (!v) return;
+    vb6_variant_clear(v);
+    v->vt = 9; // VT_DISPATCH
+    v->data.pObj = obj;
+}
+
+void* vb6_variant_to_obj(const Vb6Variant* v) {
+    if (!v) return NULL;
+    if (v->vt == 9 || v->vt == 13) { // VT_DISPATCH or VT_UNKNOWN
+        return v->data.pObj;
+    }
+    return NULL;
+}
+
+// --- VBA.Collection ---
+typedef struct {
+    Vb6Variant value;
+    char* key; // NULL if unkeyed
+} Vb6CollectionEntry;
+
+typedef struct {
+    Vb6CollectionEntry* entries;
+    int32_t count;
+    int32_t capacity;
+} Vb6Collection;
+
+static void vb6_collection_destroy_cb(void* obj_ptr) {
+    Vb6Collection* col = (Vb6Collection*)obj_ptr;
+    if (!col) return;
+    for (int32_t i = 0; i < col->count; i++) {
+        vb6_variant_clear(&col->entries[i].value);
+        if (col->entries[i].key) free(col->entries[i].key);
+    }
+    if (col->entries) free(col->entries);
+    col->entries = NULL;
+    col->count = 0;
+    col->capacity = 0;
+}
+
+void* vb6_collection_create(void) {
+    Vb6Collection* col = (Vb6Collection*)vb6_object_create(sizeof(Vb6Collection), vb6_collection_destroy_cb);
+    if (!col) return NULL;
+    col->entries = NULL;
+    col->count = 0;
+    col->capacity = 0;
+    return col;
+}
+
+static int32_t vb6_collection_find_key(Vb6Collection* col, const char* key) {
+    if (!col || !key || !key[0]) return -1;
+    for (int32_t i = 0; i < col->count; i++) {
+        if (col->entries[i].key && _stricmp(col->entries[i].key, key) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int32_t vb6_collection_resolve_index(Vb6Collection* col, const Vb6Variant* index) {
+    if (!col || !index) return -1;
+    if (index->vt == VT_BSTR && index->data.strVal) {
+        return vb6_collection_find_key(col, index->data.strVal);
+    }
+    int32_t idx1 = vb6_variant_to_i32(index);
+    if (idx1 >= 1 && idx1 <= col->count) {
+        return idx1 - 1;
+    }
+    return -1;
+}
+
+void vb6_collection_add(void* col_ptr, const Vb6Variant* item, const char* key, const Vb6Variant* before, const Vb6Variant* after) {
+    Vb6Collection* col = (Vb6Collection*)col_ptr;
+    if (!col || !item) return;
+
+    if (key && key[0] && vb6_collection_find_key(col, key) >= 0) {
+        vb6_err_raise(457, "Collection", "This key is already associated with an element of this collection", NULL, 0);
+        return;
+    }
+
+    int32_t insert_pos = col->count;
+    if (before && before->vt != VT_EMPTY && before->vt != 10 /* VT_ERROR */) {
+        int32_t b_idx = vb6_collection_resolve_index(col, before);
+        if (b_idx < 0) {
+            vb6_err_raise(5, "Collection", "Invalid procedure call or argument", NULL, 0);
+            return;
+        }
+        insert_pos = b_idx;
+    } else if (after && after->vt != VT_EMPTY && after->vt != 10) {
+        int32_t a_idx = vb6_collection_resolve_index(col, after);
+        if (a_idx < 0) {
+            vb6_err_raise(5, "Collection", "Invalid procedure call or argument", NULL, 0);
+            return;
+        }
+        insert_pos = a_idx + 1;
+    }
+
+    if (col->count >= col->capacity) {
+        int32_t new_cap = col->capacity == 0 ? 8 : col->capacity * 2;
+        Vb6CollectionEntry* next = (Vb6CollectionEntry*)realloc(col->entries, (size_t)new_cap * sizeof(Vb6CollectionEntry));
+        if (!next) return;
+        col->entries = next;
+        col->capacity = new_cap;
+    }
+
+    for (int32_t i = col->count; i > insert_pos; i--) {
+        col->entries[i] = col->entries[i - 1];
+    }
+
+    vb6_variant_init(&col->entries[insert_pos].value);
+    vb6_variant_copy(&col->entries[insert_pos].value, item);
+    col->entries[insert_pos].key = (key && key[0]) ? _strdup(key) : NULL;
+    col->count++;
+}
+
+void vb6_collection_item(void* col_ptr, const Vb6Variant* index, Vb6Variant* out_val) {
+    if (!out_val) return;
+    vb6_variant_init(out_val);
+    Vb6Collection* col = (Vb6Collection*)col_ptr;
+    int32_t idx = vb6_collection_resolve_index(col, index);
+    if (idx < 0) {
+        vb6_err_raise(5, "Collection", "Invalid procedure call or argument", NULL, 0);
+        return;
+    }
+    vb6_variant_copy(out_val, &col->entries[idx].value);
+}
+
+void vb6_collection_item_by_pos(void* col_ptr, int32_t zero_based_idx, Vb6Variant* out_val) {
+    if (!out_val) return;
+    vb6_variant_init(out_val);
+    Vb6Collection* col = (Vb6Collection*)col_ptr;
+    if (!col || zero_based_idx < 0 || zero_based_idx >= col->count) return;
+    vb6_variant_copy(out_val, &col->entries[zero_based_idx].value);
+}
+
+int32_t vb6_collection_count(void* col_ptr) {
+    Vb6Collection* col = (Vb6Collection*)col_ptr;
+    return col ? col->count : 0;
+}
+
+void vb6_collection_remove(void* col_ptr, const Vb6Variant* index) {
+    Vb6Collection* col = (Vb6Collection*)col_ptr;
+    int32_t idx = vb6_collection_resolve_index(col, index);
+    if (idx < 0) {
+        vb6_err_raise(5, "Collection", "Invalid procedure call or argument", NULL, 0);
+        return;
+    }
+    vb6_variant_clear(&col->entries[idx].value);
+    if (col->entries[idx].key) free(col->entries[idx].key);
+    for (int32_t i = idx; i < col->count - 1; i++) {
+        col->entries[i] = col->entries[i + 1];
+    }
+    col->count--;
+}
+
+// --- VBRUN.PropertyBag ---
+typedef struct {
+    char* name;
+    Vb6Variant value;
+} Vb6PropBagEntry;
+
+typedef struct {
+    Vb6PropBagEntry* entries;
+    int32_t count;
+    int32_t capacity;
+} Vb6PropertyBag;
+
+static void vb6_propbag_destroy_cb(void* obj_ptr) {
+    Vb6PropertyBag* pb = (Vb6PropertyBag*)obj_ptr;
+    if (!pb) return;
+    for (int32_t i = 0; i < pb->count; i++) {
+        if (pb->entries[i].name) free(pb->entries[i].name);
+        vb6_variant_clear(&pb->entries[i].value);
+    }
+    if (pb->entries) free(pb->entries);
+}
+
+void* vb6_propbag_create(void) {
+    Vb6PropertyBag* pb = (Vb6PropertyBag*)vb6_object_create(sizeof(Vb6PropertyBag), vb6_propbag_destroy_cb);
+    if (!pb) return NULL;
+    pb->entries = NULL;
+    pb->count = 0;
+    pb->capacity = 0;
+    return pb;
+}
+
+void vb6_propbag_write(void* pb_ptr, const char* name, const Vb6Variant* value) {
+    Vb6PropertyBag* pb = (Vb6PropertyBag*)pb_ptr;
+    if (!pb || !name || !value) return;
+    for (int32_t i = 0; i < pb->count; i++) {
+        if (_stricmp(pb->entries[i].name, name) == 0) {
+            vb6_variant_copy(&pb->entries[i].value, value);
+            return;
+        }
+    }
+    if (pb->count >= pb->capacity) {
+        int32_t new_cap = pb->capacity == 0 ? 8 : pb->capacity * 2;
+        Vb6PropBagEntry* next = (Vb6PropBagEntry*)realloc(pb->entries, (size_t)new_cap * sizeof(Vb6PropBagEntry));
+        if (!next) return;
+        pb->entries = next;
+        pb->capacity = new_cap;
+    }
+    pb->entries[pb->count].name = _strdup(name);
+    vb6_variant_init(&pb->entries[pb->count].value);
+    vb6_variant_copy(&pb->entries[pb->count].value, value);
+    pb->count++;
+}
+
+void vb6_propbag_read(void* pb_ptr, const char* name, const Vb6Variant* default_val, Vb6Variant* out_val) {
+    if (!out_val) return;
+    vb6_variant_init(out_val);
+    Vb6PropertyBag* pb = (Vb6PropertyBag*)pb_ptr;
+    if (pb && name) {
+        for (int32_t i = 0; i < pb->count; i++) {
+            if (_stricmp(pb->entries[i].name, name) == 0) {
+                vb6_variant_copy(out_val, &pb->entries[i].value);
+                return;
+            }
+        }
+    }
+    if (default_val) {
+        vb6_variant_copy(out_val, default_val);
+    }
+}
+
+// --- Custom Class Event Sink (Event / RaiseEvent / WithEvents) ---
+typedef struct {
+    void* sender;
+    char event_name[128];
+    void* receiver;
+    void* callback_fn;
+} Vb6ClassEventSub;
+
+#define MAX_CLASS_EVENT_SUBS 512
+static Vb6ClassEventSub s_class_event_subs[MAX_CLASS_EVENT_SUBS];
+static int s_class_event_sub_count = 0;
+
+void vb6_event_subscribe(void* sender, const char* event_name, void* receiver, void* callback_fn) {
+    if (!sender || !event_name) return;
+    for (int i = 0; i < s_class_event_sub_count; i++) {
+        if (s_class_event_subs[i].sender == sender && _stricmp(s_class_event_subs[i].event_name, event_name) == 0) {
+            s_class_event_subs[i].receiver = receiver;
+            s_class_event_subs[i].callback_fn = callback_fn;
+            return;
+        }
+    }
+    if (s_class_event_sub_count < MAX_CLASS_EVENT_SUBS && callback_fn) {
+        s_class_event_subs[s_class_event_sub_count].sender = sender;
+        strncpy_s(s_class_event_subs[s_class_event_sub_count].event_name, 128, event_name, _TRUNCATE);
+        s_class_event_subs[s_class_event_sub_count].receiver = receiver;
+        s_class_event_subs[s_class_event_sub_count].callback_fn = callback_fn;
+        s_class_event_sub_count++;
+    }
+}
+
+void* vb6_event_get_handler(void* sender, const char* event_name, void** out_receiver) {
+    if (out_receiver) *out_receiver = NULL;
+    if (!sender || !event_name) return NULL;
+    for (int i = 0; i < s_class_event_sub_count; i++) {
+        if (s_class_event_subs[i].sender == sender && _stricmp(s_class_event_subs[i].event_name, event_name) == 0) {
+            if (out_receiver) *out_receiver = s_class_event_subs[i].receiver;
+            return s_class_event_subs[i].callback_fn;
+        }
+    }
+    return NULL;
+}
 
 
+
+
+// ============================================================================
+// Hito 21: Classic File I/O, Expanded Controls/Menus, and VBA Standard Library
+// ============================================================================
+
+#define VB6_MAX_FILES 512
+#define VB6_FMODE_NONE   0
+#define VB6_FMODE_INPUT  1
+#define VB6_FMODE_OUTPUT 2
+#define VB6_FMODE_APPEND 3
+#define VB6_FMODE_BINARY 4
+#define VB6_FMODE_RANDOM 5
+
+typedef struct {
+    FILE* fp;
+    int32_t mode;
+    int32_t rec_len;
+    int32_t col_pos;
+} Vb6FileSlot;
+
+static Vb6FileSlot s_files[VB6_MAX_FILES + 1];
+
+static Vb6FileSlot* vb6_get_open_file(int32_t file_num) {
+    if (file_num < 1 || file_num > VB6_MAX_FILES || !s_files[file_num].fp) {
+        vb6_err_raise(52, "VBA", "Bad file name or number", NULL, 0);
+        return NULL;
+    }
+    return &s_files[file_num];
+}
+
+int32_t vb6_file_freefile(int32_t range_num) {
+    int32_t start = (range_num == 1) ? 256 : 1;
+    int32_t end = (range_num == 1) ? 512 : 255;
+    for (int32_t i = start; i <= end; i++) {
+        if (!s_files[i].fp) {
+            return i;
+        }
+    }
+    vb6_err_raise(67, "VBA", "Too many files", NULL, 0);
+    return 0;
+}
+
+void vb6_file_open(const char* path, int32_t mode, int32_t file_num, int32_t rec_len) {
+    if (!path || path[0] == '\0' || file_num < 1 || file_num > VB6_MAX_FILES) {
+        vb6_err_raise(52, "VBA", "Bad file name or number", NULL, 0);
+        return;
+    }
+    if (s_files[file_num].fp) {
+        vb6_err_raise(55, "VBA", "File already open", NULL, 0);
+        return;
+    }
+    FILE* fp = NULL;
+    switch (mode) {
+        case VB6_FMODE_INPUT:
+            fopen_s(&fp, path, "rb");
+            if (!fp) {
+                vb6_err_raise(53, "VBA", "File not found", NULL, 0);
+                return;
+            }
+            break;
+        case VB6_FMODE_OUTPUT:
+            fopen_s(&fp, path, "wb");
+            break;
+        case VB6_FMODE_APPEND:
+            fopen_s(&fp, path, "ab");
+            break;
+        case VB6_FMODE_BINARY:
+        case VB6_FMODE_RANDOM:
+            fopen_s(&fp, path, "r+b");
+            if (!fp) {
+                fopen_s(&fp, path, "w+b");
+            }
+            break;
+        default:
+            vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+            return;
+    }
+    if (!fp) {
+        vb6_err_raise(75, "VBA", "Path/File access error", NULL, 0);
+        return;
+    }
+    s_files[file_num].fp = fp;
+    s_files[file_num].mode = mode;
+    s_files[file_num].rec_len = (rec_len > 0) ? rec_len : 128;
+    s_files[file_num].col_pos = 0;
+}
+
+void vb6_file_close(int32_t file_num) {
+    if (file_num == 0) {
+        for (int32_t i = 1; i <= VB6_MAX_FILES; i++) {
+            if (s_files[i].fp) {
+                fclose(s_files[i].fp);
+                s_files[i].fp = NULL;
+                s_files[i].mode = VB6_FMODE_NONE;
+                s_files[i].col_pos = 0;
+            }
+        }
+        return;
+    }
+    if (file_num >= 1 && file_num <= VB6_MAX_FILES && s_files[file_num].fp) {
+        fclose(s_files[file_num].fp);
+        s_files[file_num].fp = NULL;
+        s_files[file_num].mode = VB6_FMODE_NONE;
+        s_files[file_num].col_pos = 0;
+    }
+}
+
+void vb6_file_print_str(int32_t file_num, const char* s) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return;
+    if (slot->mode != VB6_FMODE_OUTPUT && slot->mode != VB6_FMODE_APPEND) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return;
+    }
+    if (s && s[0] != '\0') {
+        size_t len = strlen(s);
+        fwrite(s, 1, len, slot->fp);
+        slot->col_pos += (int32_t)len;
+    }
+}
+
+void vb6_file_print_tab(int32_t file_num) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return;
+    int32_t spaces = 14 - (slot->col_pos % 14);
+    for (int32_t i = 0; i < spaces; i++) {
+        fputc(' ', slot->fp);
+    }
+    slot->col_pos += spaces;
+}
+
+void vb6_file_print_newline(int32_t file_num) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return;
+    fwrite("\r\n", 1, 2, slot->fp);
+    fflush(slot->fp);
+    slot->col_pos = 0;
+}
+
+void vb6_file_write_field(int32_t file_num, const Vb6Variant* val, int32_t is_last) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot || !val) return;
+    if (slot->mode != VB6_FMODE_OUTPUT && slot->mode != VB6_FMODE_APPEND) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return;
+    }
+    switch (val->vt) {
+        case VT_EMPTY:
+            break;
+        case VT_NULL:
+            fputs("#NULL#", slot->fp);
+            break;
+        case VT_BOOL:
+            fputs(val->data.boolVal ? "#TRUE#" : "#FALSE#", slot->fp);
+            break;
+        case VT_BSTR: {
+            fputc('"', slot->fp);
+            const char* p = val->data.strVal ? val->data.strVal : "";
+            while (*p) {
+                if (*p == '"') fputc('"', slot->fp);
+                fputc(*p, slot->fp);
+                p++;
+            }
+            fputc('"', slot->fp);
+            break;
+        }
+        default: {
+            char* s = vb6_variant_to_str((Vb6Variant*)val);
+            if (s) {
+                fputs(s, slot->fp);
+                free(s);
+            }
+            break;
+        }
+    }
+    if (is_last) {
+        fwrite("\r\n", 1, 2, slot->fp);
+        fflush(slot->fp);
+        slot->col_pos = 0;
+    } else {
+        fputc(',', slot->fp);
+    }
+}
+
+int16_t vb6_file_eof(int32_t file_num) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return -1;
+    int ch = fgetc(slot->fp);
+    if (ch == EOF) {
+        return -1;
+    }
+    ungetc(ch, slot->fp);
+    return 0;
+}
+
+int64_t vb6_file_lof(int32_t file_num) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return 0;
+    fflush(slot->fp);
+    int64_t cur = _ftelli64(slot->fp);
+    _fseeki64(slot->fp, 0, SEEK_END);
+    int64_t end_pos = _ftelli64(slot->fp);
+    _fseeki64(slot->fp, cur, SEEK_SET);
+    return end_pos;
+}
+
+int64_t vb6_file_loc(int32_t file_num) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return 0;
+    int64_t cur = _ftelli64(slot->fp);
+    if (slot->mode == VB6_FMODE_RANDOM) {
+        return cur / slot->rec_len;
+    } else if (slot->mode == VB6_FMODE_BINARY) {
+        return cur;
+    }
+    return cur / 128;
+}
+
+int64_t vb6_file_seek_get(int32_t file_num) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return 0;
+    int64_t cur = _ftelli64(slot->fp);
+    if (slot->mode == VB6_FMODE_RANDOM) {
+        return (cur / slot->rec_len) + 1;
+    }
+    return cur + 1;
+}
+
+void vb6_file_seek_set(int32_t file_num, int64_t pos1) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return;
+    if (pos1 < 1) {
+        vb6_err_raise(63, "VBA", "Bad record number", NULL, 0);
+        return;
+    }
+    int64_t byte_off = (slot->mode == VB6_FMODE_RANDOM)
+        ? (pos1 - 1) * (int64_t)slot->rec_len
+        : (pos1 - 1);
+    _fseeki64(slot->fp, byte_off, SEEK_SET);
+}
+
+char* vb6_file_line_input(int32_t file_num) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return _strdup("");
+    if (slot->mode != VB6_FMODE_INPUT && slot->mode != VB6_FMODE_BINARY) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return _strdup("");
+    }
+    int ch = fgetc(slot->fp);
+    if (ch == EOF) {
+        vb6_err_raise(62, "VBA", "Input past end of file", NULL, 0);
+        return _strdup("");
+    }
+    size_t cap = 128;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) return _strdup("");
+    while (ch != EOF && ch != '\n') {
+        if (ch == '\r') {
+            int next = fgetc(slot->fp);
+            if (next != '\n' && next != EOF) {
+                ungetc(next, slot->fp);
+            }
+            break;
+        }
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        buf[len++] = (char)ch;
+        ch = fgetc(slot->fp);
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+void vb6_file_input_var(int32_t file_num, Vb6Variant* out_val) {
+    if (!out_val) return;
+    vb6_variant_init(out_val);
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return;
+    if (slot->mode != VB6_FMODE_INPUT && slot->mode != VB6_FMODE_BINARY) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return;
+    }
+
+    int ch;
+    do {
+        ch = fgetc(slot->fp);
+    } while (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n');
+
+    if (ch == EOF) {
+        vb6_err_raise(62, "VBA", "Input past end of file", NULL, 0);
+        return;
+    }
+
+    size_t cap = 64, len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) return;
+
+    if (ch == '"') {
+        while ((ch = fgetc(slot->fp)) != EOF) {
+            if (ch == '"') {
+                int next = fgetc(slot->fp);
+                if (next == '"') {
+                    // escaped quote
+                } else {
+                    while (next == ' ' || next == '\t') next = fgetc(slot->fp);
+                    if (next == '\r') {
+                        int lf = fgetc(slot->fp);
+                        if (lf != '\n' && lf != EOF) ungetc(lf, slot->fp);
+                    } else if (next != ',' && next != '\n' && next != EOF) {
+                        ungetc(next, slot->fp);
+                    }
+                    break;
+                }
+            }
+            if (len + 1 >= cap) { cap *= 2; buf = (char*)realloc(buf, cap); }
+            buf[len++] = (char)ch;
+        }
+        buf[len] = '\0';
+        vb6_variant_from_str(out_val, buf);
+        free(buf);
+        return;
+    }
+
+    while (ch != EOF && ch != ',' && ch != '\r' && ch != '\n') {
+        if (len + 1 >= cap) { cap *= 2; buf = (char*)realloc(buf, cap); }
+        buf[len++] = (char)ch;
+        ch = fgetc(slot->fp);
+    }
+    if (ch == '\r') {
+        int lf = fgetc(slot->fp);
+        if (lf != '\n' && lf != EOF) ungetc(lf, slot->fp);
+    }
+    while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
+        len--;
+    }
+    buf[len] = '\0';
+
+    if (_stricmp(buf, "#TRUE#") == 0) {
+        vb6_variant_from_bool(out_val, -1);
+    } else if (_stricmp(buf, "#FALSE#") == 0) {
+        vb6_variant_from_bool(out_val, 0);
+    } else if (_stricmp(buf, "#NULL#") == 0) {
+        vb6_variant_from_null(out_val);
+    } else if (len > 0) {
+        char* endp = NULL;
+        long lval = strtol(buf, &endp, 10);
+        if (endp && *endp == '\0') {
+            vb6_variant_from_i32(out_val, (int32_t)lval);
+        } else {
+            double dval = strtod(buf, &endp);
+            if (endp && *endp == '\0') {
+                vb6_variant_from_f64(out_val, dval);
+            } else {
+                vb6_variant_from_str(out_val, buf);
+            }
+        }
+    } else {
+        vb6_variant_from_str(out_val, "");
+    }
+    free(buf);
+}
+
+static void vb6_file_apply_pos(Vb6FileSlot* slot, int64_t pos1) {
+    if (pos1 > 0) {
+        int64_t off = (slot->mode == VB6_FMODE_RANDOM)
+            ? (pos1 - 1) * (int64_t)slot->rec_len
+            : (pos1 - 1);
+        _fseeki64(slot->fp, off, SEEK_SET);
+    }
+}
+
+void vb6_file_put_bytes(int32_t file_num, int64_t pos1, const void* data, int64_t size) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot || !data || size <= 0) return;
+    if (slot->mode != VB6_FMODE_BINARY && slot->mode != VB6_FMODE_RANDOM) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return;
+    }
+    vb6_file_apply_pos(slot, pos1);
+    int64_t start_off = _ftelli64(slot->fp);
+    fwrite(data, 1, (size_t)size, slot->fp);
+    if (slot->mode == VB6_FMODE_RANDOM && size < slot->rec_len) {
+        int64_t pad = (int64_t)slot->rec_len - size;
+        for (int64_t i = 0; i < pad; i++) fputc(0, slot->fp);
+    } else if (slot->mode == VB6_FMODE_RANDOM && size > slot->rec_len) {
+        _fseeki64(slot->fp, start_off + slot->rec_len, SEEK_SET);
+    }
+    fflush(slot->fp);
+}
+
+void vb6_file_get_bytes(int32_t file_num, int64_t pos1, void* data, int64_t size) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot || !data || size <= 0) return;
+    if (slot->mode != VB6_FMODE_BINARY && slot->mode != VB6_FMODE_RANDOM) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return;
+    }
+    vb6_file_apply_pos(slot, pos1);
+    int64_t start_off = _ftelli64(slot->fp);
+    memset(data, 0, (size_t)size);
+    fread(data, 1, (size_t)size, slot->fp);
+    if (slot->mode == VB6_FMODE_RANDOM) {
+        _fseeki64(slot->fp, start_off + slot->rec_len, SEEK_SET);
+    }
+}
+
+void vb6_file_put_str(int32_t file_num, int64_t pos1, const char* s) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return;
+    if (slot->mode != VB6_FMODE_BINARY && slot->mode != VB6_FMODE_RANDOM) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return;
+    }
+    vb6_file_apply_pos(slot, pos1);
+    const char* text = s ? s : "";
+    uint16_t len = (uint16_t)strlen(text);
+    if (slot->mode == VB6_FMODE_RANDOM) {
+        int64_t start_off = _ftelli64(slot->fp);
+        fwrite(&len, sizeof(uint16_t), 1, slot->fp);
+        fwrite(text, 1, len, slot->fp);
+        int64_t written = 2 + len;
+        for (int64_t i = written; i < slot->rec_len; i++) fputc(0, slot->fp);
+        _fseeki64(slot->fp, start_off + slot->rec_len, SEEK_SET);
+    } else {
+        if (len > 0) fwrite(text, 1, len, slot->fp);
+    }
+    fflush(slot->fp);
+}
+
+char* vb6_file_get_str(int32_t file_num, int64_t pos1, int32_t cur_len) {
+    Vb6FileSlot* slot = vb6_get_open_file(file_num);
+    if (!slot) return _strdup("");
+    if (slot->mode != VB6_FMODE_BINARY && slot->mode != VB6_FMODE_RANDOM) {
+        vb6_err_raise(54, "VBA", "Bad file mode", NULL, 0);
+        return _strdup("");
+    }
+    vb6_file_apply_pos(slot, pos1);
+    if (slot->mode == VB6_FMODE_RANDOM) {
+        int64_t start_off = _ftelli64(slot->fp);
+        uint16_t len = 0;
+        if (fread(&len, sizeof(uint16_t), 1, slot->fp) != 1) {
+            return _strdup("");
+        }
+        char* buf = (char*)malloc((size_t)len + 1);
+        if (!buf) return _strdup("");
+        size_t got = fread(buf, 1, len, slot->fp);
+        buf[got] = '\0';
+        _fseeki64(slot->fp, start_off + slot->rec_len, SEEK_SET);
+        return buf;
+    } else {
+        if (cur_len <= 0) return _strdup("");
+        char* buf = (char*)malloc((size_t)cur_len + 1);
+        if (!buf) return _strdup("");
+        size_t got = fread(buf, 1, (size_t)cur_len, slot->fp);
+        buf[got] = '\0';
+        return buf;
+    }
+}
+
+// -------------------------------------------------------------
+// Expanded Controls: ListBox, ComboBox, PictureBox, ScrollBars, Menus
+// -------------------------------------------------------------
+
+typedef struct {
+    void* owner;
+    char** items;
+    int32_t count;
+    int32_t capacity;
+    int32_t list_index;
+    char* text;
+} Vb6ListStore;
+
+#define VB6_MAX_LISTSTORES 512
+static Vb6ListStore s_liststores[VB6_MAX_LISTSTORES];
+static int32_t s_liststore_count = 0;
+
+static Vb6ListStore* vb6_ensure_liststore(void* owner) {
+    if (!owner) return NULL;
+    for (int32_t i = 0; i < s_liststore_count; i++) {
+        if (s_liststores[i].owner == owner) return &s_liststores[i];
+    }
+    if (s_liststore_count >= VB6_MAX_LISTSTORES) return NULL;
+    Vb6ListStore* st = &s_liststores[s_liststore_count++];
+    st->owner = owner;
+    st->items = NULL;
+    st->count = 0;
+    st->capacity = 0;
+    st->list_index = -1;
+    st->text = _strdup("");
+    return st;
+}
+
+static int64_t vb6_liststore_hwnd(void* owner) {
+    return owner ? *(int64_t*)owner : 0;
+}
+
+int32_t vb6_liststore_add(void* owner, int32_t is_combo, const char* item, int32_t index) {
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    if (!st) return -1;
+    const char* s = item ? item : "";
+    int32_t pos = (index < 0 || index > st->count) ? st->count : index;
+    if (st->count >= st->capacity) {
+        int32_t ncap = (st->capacity == 0) ? 8 : st->capacity * 2;
+        st->items = (char**)realloc(st->items, (size_t)ncap * sizeof(char*));
+        st->capacity = ncap;
+    }
+    for (int32_t i = st->count; i > pos; i--) {
+        st->items[i] = st->items[i - 1];
+    }
+    st->items[pos] = _strdup(s);
+    st->count++;
+    int64_t hwnd_i64 = vb6_liststore_hwnd(owner);
+    if (hwnd_i64 != 0) {
+        HWND hwnd = (HWND)(intptr_t)hwnd_i64;
+        UINT msg = is_combo ? CB_INSERTSTRING : LB_INSERTSTRING;
+        SendMessageA(hwnd, msg, (WPARAM)pos, (LPARAM)s);
+    }
+    return pos;
+}
+
+void vb6_liststore_remove(void* owner, int32_t is_combo, int32_t index) {
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    if (!st || index < 0 || index >= st->count) {
+        vb6_err_raise(5, "VBA", "Invalid procedure call or argument", NULL, 0);
+        return;
+    }
+    free(st->items[index]);
+    for (int32_t i = index; i + 1 < st->count; i++) {
+        st->items[i] = st->items[i + 1];
+    }
+    st->count--;
+    if (st->list_index >= st->count) st->list_index = st->count - 1;
+    int64_t hwnd_i64 = vb6_liststore_hwnd(owner);
+    if (hwnd_i64 != 0) {
+        HWND hwnd = (HWND)(intptr_t)hwnd_i64;
+        SendMessageA(hwnd, is_combo ? CB_DELETESTRING : LB_DELETESTRING, (WPARAM)index, 0);
+    }
+}
+
+void vb6_liststore_clear(void* owner, int32_t is_combo) {
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    if (!st) return;
+    for (int32_t i = 0; i < st->count; i++) free(st->items[i]);
+    st->count = 0;
+    st->list_index = -1;
+    int64_t hwnd_i64 = vb6_liststore_hwnd(owner);
+    if (hwnd_i64 != 0) {
+        HWND hwnd = (HWND)(intptr_t)hwnd_i64;
+        SendMessageA(hwnd, is_combo ? CB_RESETCONTENT : LB_RESETCONTENT, 0, 0);
+    }
+}
+
+int32_t vb6_liststore_count(void* owner, int32_t is_combo) {
+    (void)is_combo;
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    return st ? st->count : 0;
+}
+
+char* vb6_liststore_get(void* owner, int32_t is_combo, int32_t index) {
+    (void)is_combo;
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    if (!st || index < 0 || index >= st->count) return _strdup("");
+    return _strdup(st->items[index]);
+}
+
+int32_t vb6_liststore_get_index(void* owner, int32_t is_combo) {
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    int64_t hwnd_i64 = vb6_liststore_hwnd(owner);
+    if (hwnd_i64 != 0) {
+        HWND hwnd = (HWND)(intptr_t)hwnd_i64;
+        LRESULT idx = SendMessageA(hwnd, is_combo ? CB_GETCURSEL : LB_GETCURSEL, 0, 0);
+        if (st) st->list_index = (int32_t)idx;
+        return (int32_t)idx;
+    }
+    return st ? st->list_index : -1;
+}
+
+void vb6_liststore_set_index(void* owner, int32_t is_combo, int32_t index) {
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    if (st) {
+        if (index >= -1 && index < st->count) {
+            st->list_index = index;
+            if (st->text) free(st->text);
+            st->text = _strdup((index >= 0) ? st->items[index] : "");
+        }
+    }
+    int64_t hwnd_i64 = vb6_liststore_hwnd(owner);
+    if (hwnd_i64 != 0) {
+        HWND hwnd = (HWND)(intptr_t)hwnd_i64;
+        SendMessageA(hwnd, is_combo ? CB_SETCURSEL : LB_SETCURSEL, (WPARAM)index, 0);
+    }
+}
+
+char* vb6_liststore_get_text(void* owner, int32_t is_combo) {
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    int64_t hwnd_i64 = vb6_liststore_hwnd(owner);
+    if (hwnd_i64 != 0 && is_combo) {
+        return vb6_control_get_text((void*)(intptr_t)hwnd_i64);
+    }
+    if (!st) return _strdup("");
+    int32_t idx = vb6_liststore_get_index(owner, is_combo);
+    if (idx >= 0 && idx < st->count) {
+        return _strdup(st->items[idx]);
+    }
+    return _strdup(st->text ? st->text : "");
+}
+
+void vb6_liststore_set_text(void* owner, int32_t is_combo, const char* s) {
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    int64_t hwnd_i64 = vb6_liststore_hwnd(owner);
+    if (st) {
+        if (st->text) free(st->text);
+        st->text = _strdup(s ? s : "");
+        if (!is_combo) {
+            for (int32_t i = 0; i < st->count; i++) {
+                if (strcmp(st->items[i], st->text) == 0) {
+                    vb6_liststore_set_index(owner, 0, i);
+                    return;
+                }
+            }
+        }
+    }
+    if (hwnd_i64 != 0 && is_combo) {
+        SetWindowTextA((HWND)(intptr_t)hwnd_i64, s ? s : "");
+    }
+}
+
+int64_t vb6_control_create_listbox(int64_t parent_i64, void* owner, int32_t left, int32_t top, int32_t width, int32_t height) {
+    int x = (left > 500) ? (left / 15) : left;
+    int y = (top > 500) ? (top / 15) : top;
+    int w = (width > 500) ? (width / 15) : (width > 0 ? width : 120);
+    int h = (height > 500) ? (height / 15) : (height > 0 ? height : 80);
+    static int s_lb_id = 7500;
+    HWND hwnd = CreateWindowExA(
+        WS_EX_CLIENTEDGE, "LISTBOX", "",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY,
+        x, y, w, h, (HWND)(intptr_t)parent_i64,
+        (HMENU)(intptr_t)(s_lb_id++), GetModuleHandleA(NULL), NULL
+    );
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    if (hwnd && st) {
+        for (int32_t i = 0; i < st->count; i++) {
+            SendMessageA(hwnd, LB_ADDSTRING, 0, (LPARAM)st->items[i]);
+        }
+        if (st->list_index >= 0) {
+            SendMessageA(hwnd, LB_SETCURSEL, (WPARAM)st->list_index, 0);
+        }
+    }
+    return (int64_t)(intptr_t)hwnd;
+}
+
+int64_t vb6_control_create_combobox(int64_t parent_i64, void* owner, const char* text, int32_t left, int32_t top, int32_t width, int32_t height, int32_t style) {
+    int x = (left > 500) ? (left / 15) : left;
+    int y = (top > 500) ? (top / 15) : top;
+    int w = (width > 500) ? (width / 15) : (width > 0 ? width : 120);
+    int h = (height > 500) ? (height / 15) : (height > 0 ? height : 120);
+    if (h < 100) h = 120;
+    static int s_cb_id = 8000;
+    DWORD cb_style = (style == 2) ? CBS_DROPDOWNLIST : ((style == 1) ? CBS_SIMPLE : CBS_DROPDOWN);
+    HWND hwnd = CreateWindowExA(
+        0, "COMBOBOX", text ? text : "",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | cb_style,
+        x, y, w, h, (HWND)(intptr_t)parent_i64,
+        (HMENU)(intptr_t)(s_cb_id++), GetModuleHandleA(NULL), NULL
+    );
+    Vb6ListStore* st = vb6_ensure_liststore(owner);
+    if (hwnd && st) {
+        for (int32_t i = 0; i < st->count; i++) {
+            SendMessageA(hwnd, CB_ADDSTRING, 0, (LPARAM)st->items[i]);
+        }
+        if (st->list_index >= 0) {
+            SendMessageA(hwnd, CB_SETCURSEL, (WPARAM)st->list_index, 0);
+        } else if (text && text[0] != '\0') {
+            SetWindowTextA(hwnd, text);
+            if (st->text) free(st->text);
+            st->text = _strdup(text);
+        }
+    }
+    return (int64_t)(intptr_t)hwnd;
+}
+
+int64_t vb6_control_create_picturebox(int64_t parent_i64, int32_t left, int32_t top, int32_t width, int32_t height) {
+    int x = (left > 500) ? (left / 15) : left;
+    int y = (top > 500) ? (top / 15) : top;
+    int w = (width > 500) ? (width / 15) : (width > 0 ? width : 150);
+    int h = (height > 500) ? (height / 15) : (height > 0 ? height : 150);
+    static int s_pb_id = 8500;
+    HWND hwnd = CreateWindowExA(
+        WS_EX_CLIENTEDGE, "STATIC", "",
+        WS_CHILD | WS_VISIBLE | SS_NOTIFY,
+        x, y, w, h, (HWND)(intptr_t)parent_i64,
+        (HMENU)(intptr_t)(s_pb_id++), GetModuleHandleA(NULL), NULL
+    );
+    return (int64_t)(intptr_t)hwnd;
+}
+
+int64_t vb6_control_create_scrollbar(int64_t parent_i64, int32_t left, int32_t top, int32_t width, int32_t height, int32_t is_vert, int32_t min_val, int32_t max_val, int32_t val) {
+    int x = (left > 500) ? (left / 15) : left;
+    int y = (top > 500) ? (top / 15) : top;
+    int w = (width > 500) ? (width / 15) : (width > 0 ? width : (is_vert ? 18 : 120));
+    int h = (height > 500) ? (height / 15) : (height > 0 ? height : (is_vert ? 120 : 18));
+    static int s_sb_id = 8800;
+    HWND hwnd = CreateWindowExA(
+        0, "SCROLLBAR", "",
+        WS_CHILD | WS_VISIBLE | (is_vert ? SBS_VERT : SBS_HORZ),
+        x, y, w, h, (HWND)(intptr_t)parent_i64,
+        (HMENU)(intptr_t)(s_sb_id++), GetModuleHandleA(NULL), NULL
+    );
+    if (hwnd) {
+        SetScrollRange(hwnd, SB_CTL, min_val, max_val, FALSE);
+        SetScrollPos(hwnd, SB_CTL, val, TRUE);
+    }
+    return (int64_t)(intptr_t)hwnd;
+}
+
+int32_t vb6_scrollbar_get_value(int64_t hwnd_i64, int32_t fallback) {
+    if (hwnd_i64 == 0) return fallback;
+    return (int32_t)GetScrollPos((HWND)(intptr_t)hwnd_i64, SB_CTL);
+}
+
+void vb6_scrollbar_set_value(int64_t hwnd_i64, int32_t val) {
+    if (hwnd_i64 != 0) {
+        SetScrollPos((HWND)(intptr_t)hwnd_i64, SB_CTL, val, TRUE);
+    }
+}
+
+void vb6_scrollbar_set_range(int64_t hwnd_i64, int32_t min_val, int32_t max_val) {
+    if (hwnd_i64 != 0) {
+        SetScrollRange((HWND)(intptr_t)hwnd_i64, SB_CTL, min_val, max_val, TRUE);
+    }
+}
+
+int64_t vb6_menu_create_bar(void) {
+    return (int64_t)(intptr_t)CreateMenu();
+}
+
+int64_t vb6_menu_create_popup(void) {
+    return (int64_t)(intptr_t)CreatePopupMenu();
+}
+
+void vb6_menu_append_popup(int64_t parent_menu_i64, int64_t popup_menu_i64, const char* caption) {
+    if (parent_menu_i64 && popup_menu_i64) {
+        AppendMenuA((HMENU)(intptr_t)parent_menu_i64, MF_POPUP | MF_STRING, (UINT_PTR)(intptr_t)popup_menu_i64, caption ? caption : "");
+    }
+}
+
+int64_t vb6_menu_append_item(int64_t parent_menu_i64, const char* caption, int32_t checked, int32_t enabled) {
+    static int s_menu_item_id = 9100;
+    int id = s_menu_item_id++;
+    if (parent_menu_i64) {
+        HMENU hm = (HMENU)(intptr_t)parent_menu_i64;
+        if (caption && strcmp(caption, "-") == 0) {
+            AppendMenuA(hm, MF_SEPARATOR, (UINT_PTR)id, NULL);
+        } else {
+            UINT flags = MF_STRING;
+            if (checked) flags |= MF_CHECKED;
+            if (!enabled) flags |= MF_GRAYED;
+            AppendMenuA(hm, flags, (UINT_PTR)id, caption ? caption : "");
+        }
+    }
+    return (int64_t)id;
+}
+
+void vb6_form_set_menu(int64_t form_hwnd_i64, int64_t menu_bar_i64) {
+    if (form_hwnd_i64 && menu_bar_i64) {
+        SetMenu((HWND)(intptr_t)form_hwnd_i64, (HMENU)(intptr_t)menu_bar_i64);
+        DrawMenuBar((HWND)(intptr_t)form_hwnd_i64);
+    }
+}
+
+// -------------------------------------------------------------
+// VBA Date/Time, Format$, InputBox, Shell, App, and Screen
+// -------------------------------------------------------------
+
+double vb6_date_now(void) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    double dt = 0.0;
+    SystemTimeToVariantTime(&st, &dt);
+    return dt;
+}
+
+double vb6_date_today(void) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    st.wHour = 0; st.wMinute = 0; st.wSecond = 0; st.wMilliseconds = 0;
+    double dt = 0.0;
+    SystemTimeToVariantTime(&st, &dt);
+    return floor(dt);
+}
+
+char* vb6_date_today_str(void) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char buf[32];
+    sprintf_s(buf, sizeof(buf), "%02u-%02u-%04u", st.wMonth, st.wDay, st.wYear);
+    return _strdup(buf);
+}
+
+double vb6_date_time(void) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    return ((double)st.wHour * 3600.0 + (double)st.wMinute * 60.0 + (double)st.wSecond) / 86400.0;
+}
+
+char* vb6_date_time_str(void) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char buf[32];
+    sprintf_s(buf, sizeof(buf), "%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+    return _strdup(buf);
+}
+
+double vb6_timer(void) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    return (double)st.wHour * 3600.0 + (double)st.wMinute * 60.0 + (double)st.wSecond + (double)st.wMilliseconds / 1000.0;
+}
+
+static int vb6_days_in_month(int y, int m) {
+    static const int dm[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
+    if (m == 2) {
+        int leap = ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0));
+        return leap ? 29 : 28;
+    }
+    if (m < 1 || m > 12) return 30;
+    return dm[m - 1];
+}
+
+double vb6_date_serial(int32_t year, int32_t month, int32_t day) {
+    if (year >= 0 && year <= 29) year += 2000;
+    else if (year >= 30 && year <= 99) year += 1900;
+    while (month > 12) { year++; month -= 12; }
+    while (month < 1)  { year--; month += 12; }
+    SYSTEMTIME st;
+    memset(&st, 0, sizeof(st));
+    st.wYear = (WORD)year;
+    st.wMonth = (WORD)month;
+    st.wDay = 1;
+    double base = 0.0;
+    SystemTimeToVariantTime(&st, &base);
+    return base + (double)(day - 1);
+}
+
+double vb6_time_serial(int32_t hour, int32_t minute, int32_t second) {
+    double total_secs = (double)hour * 3600.0 + (double)minute * 60.0 + (double)second;
+    return total_secs / 86400.0;
+}
+
+int32_t vb6_date_year(double dt)   { SYSTEMTIME st; VariantTimeToSystemTime(dt, &st); return (int32_t)st.wYear; }
+int32_t vb6_date_month(double dt)  { SYSTEMTIME st; VariantTimeToSystemTime(dt, &st); return (int32_t)st.wMonth; }
+int32_t vb6_date_day(double dt)    { SYSTEMTIME st; VariantTimeToSystemTime(dt, &st); return (int32_t)st.wDay; }
+int32_t vb6_date_hour(double dt)   { SYSTEMTIME st; VariantTimeToSystemTime(dt, &st); return (int32_t)st.wHour; }
+int32_t vb6_date_minute(double dt) { SYSTEMTIME st; VariantTimeToSystemTime(dt, &st); return (int32_t)st.wMinute; }
+int32_t vb6_date_second(double dt) { SYSTEMTIME st; VariantTimeToSystemTime(dt, &st); return (int32_t)st.wSecond; }
+
+double vb6_date_add(const char* interval, double number, double dt) {
+    if (!interval) return dt;
+    int32_t n = (int32_t)number;
+    if (_stricmp(interval, "d") == 0 || _stricmp(interval, "y") == 0 || _stricmp(interval, "w") == 0) {
+        return dt + (double)n;
+    } else if (_stricmp(interval, "ww") == 0) {
+        return dt + (double)n * 7.0;
+    } else if (_stricmp(interval, "h") == 0) {
+        return dt + (double)n / 24.0;
+    } else if (_stricmp(interval, "n") == 0) {
+        return dt + (double)n / 1440.0;
+    } else if (_stricmp(interval, "s") == 0) {
+        return dt + (double)n / 86400.0;
+    } else if (_stricmp(interval, "yyyy") == 0 || _stricmp(interval, "m") == 0 || _stricmp(interval, "q") == 0) {
+        SYSTEMTIME st;
+        if (!VariantTimeToSystemTime(dt, &st)) return dt;
+        int y = (int)st.wYear;
+        int m = (int)st.wMonth;
+        int d = (int)st.wDay;
+        if (_stricmp(interval, "yyyy") == 0) {
+            y += n;
+        } else {
+            int add_m = (_stricmp(interval, "q") == 0) ? (n * 3) : n;
+            int total_m = (y * 12 + (m - 1)) + add_m;
+            y = total_m / 12;
+            m = (total_m % 12) + 1;
+            if (m <= 0) { m += 12; y--; }
+        }
+        int max_d = vb6_days_in_month(y, m);
+        if (d > max_d) d = max_d;
+        st.wYear = (WORD)y;
+        st.wMonth = (WORD)m;
+        st.wDay = (WORD)d;
+        double out_dt = dt;
+        SystemTimeToVariantTime(&st, &out_dt);
+        return out_dt;
+    }
+    vb6_err_raise(5, "VBA", "Invalid procedure call or argument", NULL, 0);
+    return dt;
+}
+
+int64_t vb6_date_diff(const char* interval, double dt1, double dt2) {
+    if (!interval) return 0;
+    if (_stricmp(interval, "d") == 0 || _stricmp(interval, "y") == 0 || _stricmp(interval, "w") == 0) {
+        return (int64_t)(floor(dt2) - floor(dt1));
+    } else if (_stricmp(interval, "ww") == 0) {
+        return (int64_t)((floor(dt2) - floor(dt1)) / 7.0);
+    } else if (_stricmp(interval, "h") == 0) {
+        return (int64_t)llround((dt2 - dt1) * 24.0);
+    } else if (_stricmp(interval, "n") == 0) {
+        return (int64_t)llround((dt2 - dt1) * 1440.0);
+    } else if (_stricmp(interval, "s") == 0) {
+        return (int64_t)llround((dt2 - dt1) * 86400.0);
+    } else {
+        SYSTEMTIME st1, st2;
+        VariantTimeToSystemTime(dt1, &st1);
+        VariantTimeToSystemTime(dt2, &st2);
+        if (_stricmp(interval, "yyyy") == 0) {
+            return (int64_t)st2.wYear - (int64_t)st1.wYear;
+        } else if (_stricmp(interval, "m") == 0) {
+            return ((int64_t)st2.wYear - (int64_t)st1.wYear) * 12 + ((int64_t)st2.wMonth - (int64_t)st1.wMonth);
+        } else if (_stricmp(interval, "q") == 0) {
+            int q1 = ((int)st1.wMonth - 1) / 3;
+            int q2 = ((int)st2.wMonth - 1) / 3;
+            return ((int64_t)st2.wYear - (int64_t)st1.wYear) * 4 + (q2 - q1);
+        }
+    }
+    return 0;
+}
+
+static void vb6_format_thousands(double val, int decimals, char* out, size_t out_sz) {
+    char raw[128];
+    int neg = (val < 0.0);
+    if (neg) val = -val;
+    sprintf_s(raw, sizeof(raw), "%.*f", decimals, val);
+    char* dot = strchr(raw, '.');
+    size_t int_len = dot ? (size_t)(dot - raw) : strlen(raw);
+    char formatted[160];
+    size_t p = 0;
+    if (neg) formatted[p++] = '-';
+    for (size_t i = 0; i < int_len; i++) {
+        if (i > 0 && ((int_len - i) % 3 == 0)) {
+            formatted[p++] = ',';
+        }
+        formatted[p++] = raw[i];
+    }
+    if (dot) {
+        strcpy_s(formatted + p, sizeof(formatted) - p, dot);
+    } else {
+        formatted[p] = '\0';
+    }
+    strncpy_s(out, out_sz, formatted, _TRUNCATE);
+}
+
+char* vb6_format(const Vb6Variant* val, const char* fmt) {
+    if (!val) return _strdup("");
+    if (!fmt || fmt[0] == '\0') {
+        if (val->vt == VT_DATE) {
+            SYSTEMTIME st;
+            if (VariantTimeToSystemTime(val->data.dblVal, &st)) {
+                char buf[64];
+                if (st.wHour == 0 && st.wMinute == 0 && st.wSecond == 0) {
+                    sprintf_s(buf, sizeof(buf), "%04u-%02u-%02u", st.wYear, st.wMonth, st.wDay);
+                } else {
+                    sprintf_s(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u",
+                        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                }
+                return _strdup(buf);
+            }
+        }
+        return vb6_variant_to_str((Vb6Variant*)val);
+    }
+
+    // String case transforms
+    if (strcmp(fmt, ">") == 0) {
+        char* s = vb6_variant_to_str((Vb6Variant*)val);
+        for (char* p = s; p && *p; p++) *p = (char)toupper((unsigned char)*p);
+        return s;
+    }
+    if (strcmp(fmt, "<") == 0) {
+        char* s = vb6_variant_to_str((Vb6Variant*)val);
+        for (char* p = s; p && *p; p++) *p = (char)tolower((unsigned char)*p);
+        return s;
+    }
+
+    // Date formats if format contains yyyy, dd, hh, nn, ss or named date format
+    if (_stricmp(fmt, "Short Date") == 0 || strstr(fmt, "yyyy") || strstr(fmt, "YYYY") ||
+        strstr(fmt, "dd") || strstr(fmt, "DD") || strstr(fmt, "hh") || strstr(fmt, "HH") ||
+        _stricmp(fmt, "Long Time") == 0) {
+        double dt = vb6_variant_to_f64(val);
+        SYSTEMTIME st;
+        if (!VariantTimeToSystemTime(dt, &st)) return _strdup("");
+        char buf[256];
+        if (_stricmp(fmt, "Short Date") == 0) {
+            sprintf_s(buf, sizeof(buf), "%04u-%02u-%02u", st.wYear, st.wMonth, st.wDay);
+            return _strdup(buf);
+        }
+        if (_stricmp(fmt, "Long Time") == 0) {
+            sprintf_s(buf, sizeof(buf), "%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+            return _strdup(buf);
+        }
+        size_t o = 0;
+        const char* p = fmt;
+        while (*p && o + 8 < sizeof(buf)) {
+            if (_strnicmp(p, "yyyy", 4) == 0) {
+                o += sprintf_s(buf + o, sizeof(buf) - o, "%04u", st.wYear); p += 4;
+            } else if (_strnicmp(p, "yy", 2) == 0) {
+                o += sprintf_s(buf + o, sizeof(buf) - o, "%02u", st.wYear % 100); p += 2;
+            } else if (_strnicmp(p, "mm", 2) == 0) {
+                // If preceded by hh:, treat mm as minutes
+                if (p >= fmt + 3 && (*(p - 1) == ':')) {
+                    o += sprintf_s(buf + o, sizeof(buf) - o, "%02u", st.wMinute);
+                } else {
+                    o += sprintf_s(buf + o, sizeof(buf) - o, "%02u", st.wMonth);
+                }
+                p += 2;
+            } else if (_strnicmp(p, "dd", 2) == 0) {
+                o += sprintf_s(buf + o, sizeof(buf) - o, "%02u", st.wDay); p += 2;
+            } else if (_strnicmp(p, "hh", 2) == 0) {
+                o += sprintf_s(buf + o, sizeof(buf) - o, "%02u", st.wHour); p += 2;
+            } else if (_strnicmp(p, "nn", 2) == 0) {
+                o += sprintf_s(buf + o, sizeof(buf) - o, "%02u", st.wMinute); p += 2;
+            } else if (_strnicmp(p, "ss", 2) == 0) {
+                o += sprintf_s(buf + o, sizeof(buf) - o, "%02u", st.wSecond); p += 2;
+            } else {
+                buf[o++] = *p++;
+            }
+        }
+        buf[o] = '\0';
+        return _strdup(buf);
+    }
+
+    // Named numeric/boolean formats
+    double dval = vb6_variant_to_f64(val);
+    char buf[160];
+    if (_stricmp(fmt, "Fixed") == 0) {
+        sprintf_s(buf, sizeof(buf), "%.2f", dval);
+        return _strdup(buf);
+    }
+    if (_stricmp(fmt, "Standard") == 0) {
+        vb6_format_thousands(dval, 2, buf, sizeof(buf));
+        return _strdup(buf);
+    }
+    if (_stricmp(fmt, "Currency") == 0) {
+        char tmp[128];
+        vb6_format_thousands(fabs(dval), 2, tmp, sizeof(tmp));
+        if (dval < 0.0) sprintf_s(buf, sizeof(buf), "($%s)", tmp);
+        else sprintf_s(buf, sizeof(buf), "$%s", tmp);
+        return _strdup(buf);
+    }
+    if (_stricmp(fmt, "Percent") == 0) {
+        sprintf_s(buf, sizeof(buf), "%.2f%%", dval * 100.0);
+        return _strdup(buf);
+    }
+    if (_stricmp(fmt, "Yes/No") == 0) return _strdup(dval != 0.0 ? "Yes" : "No");
+    if (_stricmp(fmt, "True/False") == 0) return _strdup(dval != 0.0 ? "True" : "False");
+    if (_stricmp(fmt, "On/Off") == 0) return _strdup(dval != 0.0 ? "On" : "Off");
+    if (_stricmp(fmt, "Hex") == 0) {
+        sprintf_s(buf, sizeof(buf), "%X", (unsigned int)(int32_t)dval);
+        return _strdup(buf);
+    }
+
+    // Custom numeric patterns: e.g., "0000", "0.00", "#,##0.00", "#,##0"
+    int has_comma = (strchr(fmt, ',') != NULL);
+    const char* dot = strchr(fmt, '.');
+    int decimals = 0;
+    if (dot) {
+        for (const char* q = dot + 1; *q == '0' || *q == '#'; q++) decimals++;
+    }
+    if (has_comma) {
+        vb6_format_thousands(dval, decimals, buf, sizeof(buf));
+        return _strdup(buf);
+    }
+    int zero_pad = 0;
+    const char* end_int = dot ? dot : (fmt + strlen(fmt));
+    int all_zeros = (end_int > fmt);
+    for (const char* q = fmt; q < end_int; q++) {
+        if (*q == '0') zero_pad++;
+        else all_zeros = 0;
+    }
+    if (all_zeros && decimals == 0) {
+        int32_t iv = (int32_t)llround(dval);
+        if (iv < 0) sprintf_s(buf, sizeof(buf), "-%0*d", zero_pad, -iv);
+        else sprintf_s(buf, sizeof(buf), "%0*d", zero_pad, iv);
+        return _strdup(buf);
+    }
+    if (dot || zero_pad > 0 || strchr(fmt, '#')) {
+        sprintf_s(buf, sizeof(buf), "%.*f", decimals, dval);
+        return _strdup(buf);
+    }
+
+    return vb6_variant_to_str((Vb6Variant*)val);
+}
+
+// --- InputBox ---
+typedef struct {
+    HWND hEdit;
+    int done;
+    int accepted;
+    char result[1024];
+} Vb6InputBoxCtx;
+
+static LRESULT CALLBACK Vb6InputBoxWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    Vb6InputBoxCtx* ctx = (Vb6InputBoxCtx*)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+            if (ctx && HIWORD(wParam) == BN_CLICKED) {
+                WORD id = LOWORD(wParam);
+                if (id == IDOK) {
+                    GetWindowTextA(ctx->hEdit, ctx->result, sizeof(ctx->result));
+                    ctx->accepted = 1;
+                    ctx->done = 1;
+                    DestroyWindow(hwnd);
+                    return 0;
+                } else if (id == IDCANCEL) {
+                    ctx->result[0] = '\0';
+                    ctx->accepted = 0;
+                    ctx->done = 1;
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+            }
+            break;
+        case WM_CLOSE:
+            if (ctx) {
+                ctx->result[0] = '\0';
+                ctx->done = 1;
+            }
+            DestroyWindow(hwnd);
+            return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+char* vb6_inputbox(const char* prompt, const char* title, const char* default_val) {
+    const char* mock = getenv("VB7_INPUTBOX_MOCK");
+    if (mock) {
+        if (strcmp(mock, "__DEFAULT__") == 0) {
+            return _strdup(default_val ? default_val : "");
+        }
+        return _strdup(mock);
+    }
+
+    static int s_ib_reg = 0;
+    if (!s_ib_reg) {
+        s_ib_reg = 1;
+        WNDCLASSEXA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = Vb6InputBoxWndProc;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = "VB7_InputBox_Class";
+        RegisterClassExA(&wc);
+    }
+
+    Vb6InputBoxCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    HWND dlg = CreateWindowExA(
+        WS_EX_DLGMODALFRAME, "VB7_InputBox_Class",
+        (title && title[0]) ? title : "ViBa7",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        200, 200, 360, 150, NULL, NULL, GetModuleHandleA(NULL), NULL
+    );
+    if (!dlg) return _strdup(default_val ? default_val : "");
+    SetWindowLongPtrA(dlg, GWLP_USERDATA, (LONG_PTR)&ctx);
+    CreateWindowExA(0, "STATIC", prompt ? prompt : "", WS_CHILD | WS_VISIBLE, 12, 12, 240, 48, dlg, NULL, GetModuleHandleA(NULL), NULL);
+    ctx.hEdit = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", default_val ? default_val : "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 12, 74, 325, 24, dlg, NULL, GetModuleHandleA(NULL), NULL);
+    CreateWindowExA(0, "BUTTON", "OK", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 262, 12, 75, 25, dlg, (HMENU)(intptr_t)IDOK, GetModuleHandleA(NULL), NULL);
+    CreateWindowExA(0, "BUTTON", "Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 262, 42, 75, 25, dlg, (HMENU)(intptr_t)IDCANCEL, GetModuleHandleA(NULL), NULL);
+    SetFocus(ctx.hEdit);
+
+    MSG msg;
+    while (!ctx.done && GetMessageA(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            SendMessageA(dlg, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+            break;
+        } else if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            SendMessageA(dlg, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0);
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+    return _strdup(ctx.accepted ? ctx.result : "");
+}
+
+// --- Shell ---
+int32_t vb6_shell(const char* cmd_line, int32_t window_style) {
+    if (!cmd_line || cmd_line[0] == '\0') {
+        vb6_err_raise(5, "VBA", "Invalid procedure call or argument", NULL, 0);
+        return 0;
+    }
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    switch (window_style) {
+        case 0: si.wShowWindow = SW_HIDE; break;
+        case 2: si.wShowWindow = SW_SHOWMINIMIZED; break;
+        case 3: si.wShowWindow = SW_SHOWMAXIMIZED; break;
+        case 4: si.wShowWindow = SW_SHOWNOACTIVATE; break;
+        case 6: si.wShowWindow = SW_SHOWMINNOACTIVE; break;
+        default: si.wShowWindow = SW_SHOWNORMAL; break;
+    }
+    char* mutable_cmd = _strdup(cmd_line);
+    BOOL ok = CreateProcessA(NULL, mutable_cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    free(mutable_cmd);
+    if (!ok) {
+        vb6_err_raise(53, "VBA", "File not found", NULL, 0);
+        return 0;
+    }
+    DWORD pid = pi.dwProcessId;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int32_t)pid;
+}
+
+// --- App & Screen Objects ---
+static char s_app_title[256] = "";
+static int32_t s_screen_mouse_ptr = 0;
+
+char* vb6_app_get_path(void) {
+    char buf[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, buf, MAX_PATH);
+    if (len == 0) return _strdup(".");
+    char* slash = strrchr(buf, '\\');
+    if (!slash) slash = strrchr(buf, '/');
+    if (slash) {
+        if (slash - buf == 2 && buf[1] == ':') {
+            slash[1] = '\0'; // Root drive e.g. "C:\"
+        } else {
+            *slash = '\0';
+        }
+    }
+    return _strdup(buf);
+}
+
+char* vb6_app_get_exename(void) {
+    char buf[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, buf, MAX_PATH);
+    if (len == 0) return _strdup("App");
+    char* slash = strrchr(buf, '\\');
+    if (!slash) slash = strrchr(buf, '/');
+    const char* base = slash ? (slash + 1) : buf;
+    char* out = _strdup(base);
+    char* dot = strrchr(out, '.');
+    if (dot && _stricmp(dot, ".exe") == 0) *dot = '\0';
+    return out;
+}
+
+char* vb6_app_get_title(void) {
+    if (s_app_title[0] != '\0') return _strdup(s_app_title);
+    return vb6_app_get_exename();
+}
+
+void vb6_app_set_title(const char* title) {
+    if (title) strncpy_s(s_app_title, sizeof(s_app_title), title, _TRUNCATE);
+    else s_app_title[0] = '\0';
+}
+
+int32_t vb6_app_get_major(void) { return 1; }
+int32_t vb6_app_get_minor(void) { return 0; }
+int32_t vb6_app_get_revision(void) { return 0; }
+int64_t vb6_app_get_hinstance(void) { return (int64_t)(intptr_t)GetModuleHandleA(NULL); }
+
+int32_t vb6_screen_get_twips_per_pixel_x(void) {
+    HDC hdc = GetDC(NULL);
+    int dpi = hdc ? GetDeviceCaps(hdc, LOGPIXELSX) : 96;
+    if (hdc) ReleaseDC(NULL, hdc);
+    return (dpi > 0) ? (1440 / dpi) : 15;
+}
+
+int32_t vb6_screen_get_twips_per_pixel_y(void) {
+    HDC hdc = GetDC(NULL);
+    int dpi = hdc ? GetDeviceCaps(hdc, LOGPIXELSY) : 96;
+    if (hdc) ReleaseDC(NULL, hdc);
+    return (dpi > 0) ? (1440 / dpi) : 15;
+}
+
+int32_t vb6_screen_get_width(void) {
+    return (int32_t)GetSystemMetrics(SM_CXSCREEN) * vb6_screen_get_twips_per_pixel_x();
+}
+
+int32_t vb6_screen_get_height(void) {
+    return (int32_t)GetSystemMetrics(SM_CYSCREEN) * vb6_screen_get_twips_per_pixel_y();
+}
+
+int32_t vb6_screen_get_mousepointer(void) { return s_screen_mouse_ptr; }
+void vb6_screen_set_mousepointer(int32_t mp) { s_screen_mouse_ptr = mp; }

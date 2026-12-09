@@ -167,6 +167,74 @@ pub trait ASTVisitor {
                     self.visit_expression(a);
                 }
             }
+            Statement::RaiseEvent { arguments, .. } => {
+                for a in arguments {
+                    self.visit_expression(a);
+                }
+            }
+            Statement::FileOpen {
+                path,
+                file_number,
+                rec_len,
+                ..
+            } => {
+                self.visit_expression(path);
+                self.visit_expression(file_number);
+                if let Some(rl) = rec_len {
+                    self.visit_expression(rl);
+                }
+            }
+            Statement::FileClose { file_numbers, .. } => {
+                for fn_expr in file_numbers {
+                    self.visit_expression(fn_expr);
+                }
+            }
+            Statement::FilePrint {
+                file_number, items, ..
+            } => {
+                self.visit_expression(file_number);
+                for (expr, _) in items {
+                    self.visit_expression(expr);
+                }
+            }
+            Statement::FileInput {
+                file_number,
+                targets,
+                ..
+            } => {
+                self.visit_expression(file_number);
+                for t in targets {
+                    self.visit_expression(t);
+                }
+            }
+            Statement::FileGetPut {
+                file_number,
+                record_pos,
+                target,
+                ..
+            } => {
+                self.visit_expression(file_number);
+                if let Some(rp) = record_pos {
+                    self.visit_expression(rp);
+                }
+                self.visit_expression(target);
+            }
+            Statement::FileSeek {
+                file_number,
+                position,
+                ..
+            } => {
+                self.visit_expression(file_number);
+                self.visit_expression(position);
+            }
+            Statement::MethodCall {
+                object, arguments, ..
+            } => {
+                self.visit_expression(object);
+                for a in arguments {
+                    self.visit_expression(a);
+                }
+            }
             _ => {}
         }
     }

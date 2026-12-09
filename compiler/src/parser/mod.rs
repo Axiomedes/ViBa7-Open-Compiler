@@ -136,7 +136,12 @@ impl Parser {
                 let cls = self.parse_class_declaration(Visibility::Default, token.span)?;
                 Ok(Some(Declaration::Class(cls)))
             }
-            TokenKind::Dim | TokenKind::Const | TokenKind::Static => {
+            TokenKind::Event => {
+                self.advance();
+                let ev = self.parse_event_declaration(Visibility::Public, token.span)?;
+                Ok(Some(Declaration::Event(ev)))
+            }
+            TokenKind::Dim | TokenKind::Const | TokenKind::Static | TokenKind::WithEvents => {
                 let decl = self.parse_module_variables(Visibility::Private)?;
                 Ok(Some(Declaration::ModuleVariables(decl)))
             }
@@ -200,7 +205,12 @@ impl Parser {
                 let cls = self.parse_class_declaration(vis, next_token.span)?;
                 Ok(Some(Declaration::Class(cls)))
             }
-            TokenKind::Dim | TokenKind::Const => {
+            TokenKind::Event => {
+                self.advance();
+                let ev = self.parse_event_declaration(vis, next_token.span)?;
+                Ok(Some(Declaration::Event(ev)))
+            }
+            TokenKind::Dim | TokenKind::Const | TokenKind::WithEvents => {
                 let vars = self.parse_module_variables(vis)?;
                 Ok(Some(Declaration::ModuleVariables(vars)))
             }
@@ -247,6 +257,28 @@ impl Parser {
             is_const,
             variables,
             span,
+        })
+    }
+
+    fn parse_event_declaration(
+        &mut self,
+        visibility: Visibility,
+        start_span: Span,
+    ) -> Result<crate::ast::decl::EventDeclaration, ParserError> {
+        let name = self.expect_identifier("Event name")?;
+        let params = self.parse_parameter_list()?;
+        let end_span = self.peek().span;
+        self.expect_statement_terminator("Event declaration")?;
+        Ok(crate::ast::decl::EventDeclaration {
+            visibility,
+            name,
+            params,
+            span: Span::new(
+                start_span.start_line,
+                start_span.start_col,
+                end_span.end_line,
+                end_span.end_col,
+            ),
         })
     }
 
@@ -870,6 +902,8 @@ impl Parser {
                     span: token.span,
                 })
             }
+            TokenKind::Print => self.parse_file_print_or_write(false, token.span),
+            TokenKind::Get => self.parse_file_get_or_put(false, token.span),
             TokenKind::Call => {
                 let call_span = self.advance().span;
                 let mut name = self.expect_identifier("procedure name after Call")?;
@@ -893,6 +927,26 @@ impl Parser {
                     arguments: args,
                     has_call_keyword: true,
                     span: call_span,
+                })
+            }
+            TokenKind::RaiseEvent => {
+                let ev_span = self.advance().span;
+                let name = self.expect_identifier("event name after RaiseEvent")?;
+                let mut args = Vec::new();
+                if self.match_token(&TokenKind::LParen) {
+                    while !self.check(&TokenKind::RParen) && !self.is_at_end() {
+                        args.push(self.parse_expression()?);
+                        if !self.match_token(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(&TokenKind::RParen, "')' closing RaiseEvent arguments")?;
+                }
+                self.expect_statement_terminator("RaiseEvent statement")?;
+                Ok(Statement::RaiseEvent {
+                    name,
+                    arguments: args,
+                    span: ev_span,
                 })
             }
             TokenKind::Set | TokenKind::Let => {
@@ -943,6 +997,35 @@ impl Parser {
                     });
                 }
 
+                // Classic File I/O statements (contextual keywords)
+                if !self.check_next(&TokenKind::Equals) && !self.check_next(&TokenKind::Dot) {
+                    if id.eq_ignore_ascii_case("Open") {
+                        return self.parse_file_open(token.span);
+                    }
+                    if id.eq_ignore_ascii_case("Close") && !self.check_next(&TokenKind::LParen) {
+                        return self.parse_file_close(token.span);
+                    }
+                    if id.eq_ignore_ascii_case("Write") && self.check_next(&TokenKind::Hash) {
+                        return self.parse_file_print_or_write(true, token.span);
+                    }
+                    if id.eq_ignore_ascii_case("Input") && self.check_next(&TokenKind::Hash) {
+                        return self.parse_file_input(false, token.span);
+                    }
+                    if id.eq_ignore_ascii_case("Line") {
+                        if let TokenKind::Identifier(next_id) = &self.peek_next().kind {
+                            if next_id.eq_ignore_ascii_case("Input") {
+                                return self.parse_file_input(true, token.span);
+                            }
+                        }
+                    }
+                    if id.eq_ignore_ascii_case("Put") && !self.check_next(&TokenKind::LParen) {
+                        return self.parse_file_get_or_put(true, token.span);
+                    }
+                    if id.eq_ignore_ascii_case("Seek") && !self.check_next(&TokenKind::LParen) {
+                        return self.parse_file_seek(token.span);
+                    }
+                }
+
                 // Check assignment: Target = Value or Member.Access = Value
                 let target_expr = self.parse_postfix()?;
                 if self.match_token(&TokenKind::Equals) {
@@ -977,23 +1060,45 @@ impl Parser {
                                 break;
                             }
                         }
-                        let obj_name = match *object {
-                            Expression::Variable(ref n) => n.clone(),
-                            Expression::Me => "Me".to_string(),
-                            _ => "obj".to_string(),
-                        };
-                        (format!("{}.{}", obj_name, member), args)
+                        match *object {
+                            Expression::Variable(ref n) => (format!("{}.{}", n, member), args),
+                            Expression::Me => (format!("Me.{}", member), args),
+                            other => {
+                                self.expect_statement_terminator("Method call statement")?;
+                                return Ok(Statement::MethodCall {
+                                    object: Box::new(other),
+                                    method: member,
+                                    arguments: args,
+                                    span: token.span,
+                                });
+                            }
+                        }
                     }
-                    Expression::IndexAccess { target, indices } => {
+                    Expression::IndexAccess { target, mut indices } => {
                         match *target {
-                            Expression::Variable(n) => (n, indices),
+                            Expression::Variable(n) => {
+                                while self.match_token(&TokenKind::Comma) {
+                                    indices.push(self.parse_expression()?);
+                                }
+                                (n, indices)
+                            }
                             Expression::MemberAccess { object, member } => {
-                                let obj_name = match *object {
-                                    Expression::Variable(ref n) => n.clone(),
-                                    Expression::Me => "Me".to_string(),
-                                    _ => "obj".to_string(),
-                                };
-                                (format!("{}.{}", obj_name, member), indices)
+                                while self.match_token(&TokenKind::Comma) {
+                                    indices.push(self.parse_expression()?);
+                                }
+                                match *object {
+                                    Expression::Variable(ref n) => (format!("{}.{}", n, member), indices),
+                                    Expression::Me => (format!("Me.{}", member), indices),
+                                    other => {
+                                        self.expect_statement_terminator("Method call statement")?;
+                                        return Ok(Statement::MethodCall {
+                                            object: Box::new(other),
+                                            method: member,
+                                            arguments: indices,
+                                            span: token.span,
+                                        });
+                                    }
+                                }
                             }
                             _ => {
                                 let span = token.span;
@@ -1037,9 +1142,192 @@ impl Parser {
         }
     }
 
+    fn parse_file_open(&mut self, span: Span) -> Result<Statement, ParserError> {
+        self.advance(); // consume Open
+        let path = self.parse_expression()?;
+        self.expect(&TokenKind::For, "'For' in Open statement")?;
+
+        let mode_tok = self.peek().clone();
+        let mode = match &mode_tok.kind {
+            TokenKind::Identifier(m) if m.eq_ignore_ascii_case("Input") => FileOpenMode::Input,
+            TokenKind::Identifier(m) if m.eq_ignore_ascii_case("Output") => FileOpenMode::Output,
+            TokenKind::Identifier(m) if m.eq_ignore_ascii_case("Append") => FileOpenMode::Append,
+            TokenKind::Identifier(m) if m.eq_ignore_ascii_case("Binary") => FileOpenMode::Binary,
+            TokenKind::Identifier(m) if m.eq_ignore_ascii_case("Random") => FileOpenMode::Random,
+            _ => {
+                return Err(ParserError::UnexpectedToken(
+                    mode_tok.kind,
+                    mode_tok.span.start_line,
+                    mode_tok.span.start_col,
+                    "file mode (Input, Output, Append, Binary, Random)",
+                ));
+            }
+        };
+        self.advance();
+
+        // Optional Access / Lock / Shared clauses before As
+        while !self.check(&TokenKind::As)
+            && !matches!(self.peek().kind, TokenKind::Newline | TokenKind::Colon | TokenKind::Eof)
+        {
+            self.advance();
+        }
+
+        self.expect(&TokenKind::As, "'As' in Open statement")?;
+        self.match_token(&TokenKind::Hash);
+        let file_number = self.parse_expression()?;
+
+        let rec_len = if let TokenKind::Identifier(ref s) = self.peek().kind {
+            if s.eq_ignore_ascii_case("Len") {
+                self.advance();
+                self.expect(&TokenKind::Equals, "'=' after Len in Open statement")?;
+                Some(self.parse_expression()?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        self.expect_statement_terminator("Open statement")?;
+        Ok(Statement::FileOpen {
+            path,
+            mode,
+            file_number,
+            rec_len,
+            span,
+        })
+    }
+
+    fn parse_file_close(&mut self, span: Span) -> Result<Statement, ParserError> {
+        self.advance(); // consume Close
+        let mut file_numbers = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Newline | TokenKind::Colon | TokenKind::Eof) {
+            self.match_token(&TokenKind::Hash);
+            file_numbers.push(self.parse_expression()?);
+            if !self.match_token(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect_statement_terminator("Close statement")?;
+        Ok(Statement::FileClose { file_numbers, span })
+    }
+
+    fn parse_file_print_or_write(&mut self, is_write: bool, span: Span) -> Result<Statement, ParserError> {
+        self.advance(); // consume Print or Write
+        self.match_token(&TokenKind::Hash);
+        let file_number = self.parse_expression()?;
+        let mut items = Vec::new();
+        let mut trailing_newline = true;
+
+        if self.match_token(&TokenKind::Comma) {
+            while !matches!(self.peek().kind, TokenKind::Newline | TokenKind::Colon | TokenKind::Eof) {
+                let expr = self.parse_expression()?;
+                if self.match_token(&TokenKind::Semicolon) {
+                    items.push((expr, FilePrintSep::Semicolon));
+                    if matches!(self.peek().kind, TokenKind::Newline | TokenKind::Colon | TokenKind::Eof) {
+                        trailing_newline = false;
+                        break;
+                    }
+                } else if self.match_token(&TokenKind::Comma) {
+                    items.push((expr, FilePrintSep::Comma));
+                    if matches!(self.peek().kind, TokenKind::Newline | TokenKind::Colon | TokenKind::Eof) {
+                        trailing_newline = if is_write { true } else { false };
+                        break;
+                    }
+                } else {
+                    items.push((expr, FilePrintSep::None));
+                    trailing_newline = true;
+                    break;
+                }
+            }
+        }
+
+        self.expect_statement_terminator(if is_write { "Write # statement" } else { "Print # statement" })?;
+        Ok(Statement::FilePrint {
+            file_number,
+            is_write,
+            items,
+            trailing_newline,
+            span,
+        })
+    }
+
+    fn parse_file_input(&mut self, is_line_input: bool, span: Span) -> Result<Statement, ParserError> {
+        self.advance(); // consume Input or Line
+        if is_line_input {
+            self.advance(); // consume Input
+        }
+        self.match_token(&TokenKind::Hash);
+        let file_number = self.parse_expression()?;
+        self.expect(&TokenKind::Comma, "',' after file number in Input #")?;
+
+        let mut targets = Vec::new();
+        if is_line_input {
+            targets.push(self.parse_postfix()?);
+        } else {
+            loop {
+                targets.push(self.parse_postfix()?);
+                if !self.match_token(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+
+        self.expect_statement_terminator("Input # statement")?;
+        Ok(Statement::FileInput {
+            file_number,
+            targets,
+            is_line_input,
+            span,
+        })
+    }
+
+    fn parse_file_get_or_put(&mut self, is_put: bool, span: Span) -> Result<Statement, ParserError> {
+        self.advance(); // consume Get or Put
+        self.match_token(&TokenKind::Hash);
+        let file_number = self.parse_expression()?;
+        self.expect(&TokenKind::Comma, "',' after file number in Get/Put")?;
+
+        let record_pos = if self.check(&TokenKind::Comma) {
+            None
+        } else {
+            Some(self.parse_expression()?)
+        };
+        self.expect(&TokenKind::Comma, "',' before target in Get/Put")?;
+        let target = if is_put {
+            self.parse_expression()?
+        } else {
+            self.parse_postfix()?
+        };
+
+        self.expect_statement_terminator("Get/Put statement")?;
+        Ok(Statement::FileGetPut {
+            is_put,
+            file_number,
+            record_pos,
+            target,
+            span,
+        })
+    }
+
+    fn parse_file_seek(&mut self, span: Span) -> Result<Statement, ParserError> {
+        self.advance(); // consume Seek
+        self.match_token(&TokenKind::Hash);
+        let file_number = self.parse_expression()?;
+        self.expect(&TokenKind::Comma, "',' after file number in Seek")?;
+        let position = self.parse_expression()?;
+        self.expect_statement_terminator("Seek statement")?;
+        Ok(Statement::FileSeek {
+            file_number,
+            position,
+            span,
+        })
+    }
+
     fn parse_variable_declarators(&mut self) -> Result<Vec<VariableDeclarator>, ParserError> {
         let mut vars = Vec::new();
         loop {
+            let is_with_events = self.match_token(&TokenKind::WithEvents);
             let name = self.expect_identifier("variable name")?;
             let dimensions = if self.match_token(&TokenKind::LParen) {
                 let mut dims = Vec::new();
@@ -1084,6 +1372,7 @@ impl Parser {
                 dimensions,
                 type_spec,
                 init_value,
+                is_with_events,
             });
 
             if !self.match_token(&TokenKind::Comma) {
@@ -1820,6 +2109,10 @@ impl Parser {
                 self.advance();
                 let proc_name = self.expect_identifier("procedure name after 'AddressOf'")?;
                 Ok(Expression::AddressOf(proc_name))
+            }
+            TokenKind::Hash => {
+                self.advance();
+                self.parse_primary_expression()
             }
             TokenKind::Identifier(id) => {
                 self.advance();

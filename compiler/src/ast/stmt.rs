@@ -105,8 +105,79 @@ pub enum Statement {
         name: String,
         span: Span,
     },
+    /// RaiseEvent EventName(arg1, arg2, ...)
+    RaiseEvent {
+        name: String,
+        arguments: Vec<Expression>,
+        span: Span,
+    },
+    /// Open Path For Mode As [#]FileNumber [Len = RecLen]
+    FileOpen {
+        path: Expression,
+        mode: FileOpenMode,
+        file_number: Expression,
+        rec_len: Option<Expression>,
+        span: Span,
+    },
+    /// Close [[#]FileNumber1, [#]FileNumber2, ...]
+    FileClose {
+        file_numbers: Vec<Expression>,
+        span: Span,
+    },
+    /// Print #FileNumber, ... or Write #FileNumber, ...
+    FilePrint {
+        file_number: Expression,
+        is_write: bool,
+        items: Vec<(Expression, FilePrintSep)>,
+        trailing_newline: bool,
+        span: Span,
+    },
+    /// Input #FileNumber, var1, var2... or Line Input #FileNumber, var
+    FileInput {
+        file_number: Expression,
+        targets: Vec<Expression>,
+        is_line_input: bool,
+        span: Span,
+    },
+    /// Get [#]FileNumber, [RecPos], var or Put [#]FileNumber, [RecPos], expr
+    FileGetPut {
+        is_put: bool,
+        file_number: Expression,
+        record_pos: Option<Expression>,
+        target: Expression,
+        span: Span,
+    },
+    /// Seek [#]FileNumber, Position
+    FileSeek {
+        file_number: Expression,
+        position: Expression,
+        span: Span,
+    },
+    /// Chained or indexed method call: `f.List1.AddItem "A"` or `ListArr(0).AddItem "A"`
+    MethodCall {
+        object: Box<Expression>,
+        method: String,
+        arguments: Vec<Expression>,
+        span: Span,
+    },
     /// Raw comment inside procedure body
     Comment(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileOpenMode {
+    Input,
+    Output,
+    Append,
+    Binary,
+    Random,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilePrintSep {
+    None,
+    Semicolon,
+    Comma,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +201,8 @@ pub struct VariableDeclarator {
     pub dimensions: Option<Vec<ArrayDimExpr>>,
     pub type_spec: Option<TypeSpec>,
     pub init_value: Option<Expression>,
+    #[serde(default)]
+    pub is_with_events: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

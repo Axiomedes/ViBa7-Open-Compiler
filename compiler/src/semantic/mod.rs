@@ -663,10 +663,13 @@ impl SemanticAnalyzer {
                     }
                 }
 
-                // Declare methods & properties in class scope
+                // Declare methods, properties & events in class scope
                 for inner in &c.declarations {
                     match inner {
-                        Declaration::Sub(_) | Declaration::Function(_) | Declaration::Property(_) => {
+                        Declaration::Sub(_)
+                        | Declaration::Function(_)
+                        | Declaration::Property(_)
+                        | Declaration::Event(_) => {
                             self.declare_symbol(inner);
                         }
                         _ => {}
@@ -837,6 +840,39 @@ impl SemanticAnalyzer {
                 }
                 self.loop_depth_for -= 1;
             }
+            Statement::ForEach {
+                element,
+                collection,
+                body,
+                span,
+            } => {
+                let _ = self.infer_expression_type(collection);
+                if self.symbol_table.lookup(element).is_none() {
+                    if self.option_explicit {
+                        self.errors.push(SemanticError::UndeclaredIdentifier {
+                            name: element.clone(),
+                            span: *span,
+                        });
+                    } else {
+                        let sym = Symbol {
+                            name: element.clone(),
+                            kind: SymbolKind::Variable {
+                                is_const: false,
+                                is_static: false,
+                            },
+                            vb_type: VbType::Variant,
+                            visibility: Visibility::Private,
+                            span: *span,
+                        };
+                        let _ = self.symbol_table.define(sym);
+                    }
+                }
+                self.loop_depth_for += 1;
+                for s in body {
+                    self.analyze_statement(s);
+                }
+                self.loop_depth_for -= 1;
+            }
             Statement::DoLoop {
                 condition, body, ..
             } => {
@@ -952,6 +988,90 @@ impl SemanticAnalyzer {
                     let _ = self.infer_expression_type(arg);
                 }
             }
+            Statement::RaiseEvent { arguments, .. } => {
+                for arg in arguments {
+                    let _ = self.infer_expression_type(arg);
+                }
+            }
+            Statement::FileOpen {
+                path,
+                file_number,
+                rec_len,
+                ..
+            } => {
+                let _ = self.infer_expression_type(path);
+                let _ = self.infer_expression_type(file_number);
+                if let Some(rl) = rec_len {
+                    let _ = self.infer_expression_type(rl);
+                }
+            }
+            Statement::FileClose { file_numbers, .. } => {
+                for fn_expr in file_numbers {
+                    let _ = self.infer_expression_type(fn_expr);
+                }
+            }
+            Statement::FilePrint {
+                file_number, items, ..
+            } => {
+                let _ = self.infer_expression_type(file_number);
+                for (expr, _) in items {
+                    let _ = self.infer_expression_type(expr);
+                }
+            }
+            Statement::FileInput {
+                file_number,
+                targets,
+                span,
+                ..
+            } => {
+                let _ = self.infer_expression_type(file_number);
+                for t in targets {
+                    if let Expression::Variable(vname) = t {
+                        if self.symbol_table.lookup(vname).is_none() && !self.option_explicit {
+                            let sym = Symbol {
+                                name: vname.clone(),
+                                kind: SymbolKind::Variable {
+                                    is_const: false,
+                                    is_static: false,
+                                },
+                                vb_type: VbType::Variant,
+                                visibility: Visibility::Private,
+                                span: *span,
+                            };
+                            let _ = self.symbol_table.define(sym);
+                        }
+                    }
+                    let _ = self.infer_expression_type(t);
+                }
+            }
+            Statement::FileGetPut {
+                file_number,
+                record_pos,
+                target,
+                ..
+            } => {
+                let _ = self.infer_expression_type(file_number);
+                if let Some(rp) = record_pos {
+                    let _ = self.infer_expression_type(rp);
+                }
+                let _ = self.infer_expression_type(target);
+            }
+            Statement::FileSeek {
+                file_number,
+                position,
+                ..
+            } => {
+                let _ = self.infer_expression_type(file_number);
+                let _ = self.infer_expression_type(position);
+            }
+            Statement::MethodCall {
+                object, arguments, ..
+            } => {
+                let _ = self.infer_expression_type(object);
+                for arg in arguments {
+                    let _ = self.infer_expression_type(arg);
+                }
+            }
             Statement::With { target, body, .. } => {
                 let target_ty = self.infer_expression_type(target);
                 self.with_stack.push(target_ty);
@@ -1058,10 +1178,15 @@ impl SemanticAnalyzer {
                 Literal::Nothing => VbType::Object,
             },
             Expression::Variable(name) => {
-                if name.eq_ignore_ascii_case("Err") {
+                if name.eq_ignore_ascii_case("Err")
+                    || name.eq_ignore_ascii_case("App")
+                    || name.eq_ignore_ascii_case("Screen")
+                {
                     VbType::Object
                 } else if let Some(sym) = self.symbol_table.lookup(name) {
                     sym.vb_type.clone()
+                } else if let Some(const_ty) = builtin_vba_constant_or_zero_arg_type(name) {
+                    const_ty
                 } else if self.option_explicit {
                     self.errors.push(SemanticError::UndeclaredIdentifier {
                         name: name.clone(),
@@ -1080,6 +1205,66 @@ impl SemanticAnalyzer {
                             let _ = self.infer_expression_type(idx);
                         }
                         return VbType::Long;
+                    }
+                    if name.eq_ignore_ascii_case("FreeFile")
+                        || name.eq_ignore_ascii_case("Year")
+                        || name.eq_ignore_ascii_case("Month")
+                        || name.eq_ignore_ascii_case("Day")
+                        || name.eq_ignore_ascii_case("Hour")
+                        || name.eq_ignore_ascii_case("Minute")
+                        || name.eq_ignore_ascii_case("Second")
+                        || name.eq_ignore_ascii_case("MsgBox")
+                        || name.eq_ignore_ascii_case("Shell")
+                    {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::Long;
+                    }
+                    if name.eq_ignore_ascii_case("LOF")
+                        || name.eq_ignore_ascii_case("Loc")
+                        || name.eq_ignore_ascii_case("Seek")
+                        || name.eq_ignore_ascii_case("DateDiff")
+                    {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::LongLong;
+                    }
+                    if name.eq_ignore_ascii_case("EOF") {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::Boolean;
+                    }
+                    if name.eq_ignore_ascii_case("Now")
+                        || name.eq_ignore_ascii_case("Date")
+                        || name.eq_ignore_ascii_case("Time")
+                        || name.eq_ignore_ascii_case("DateSerial")
+                        || name.eq_ignore_ascii_case("TimeSerial")
+                        || name.eq_ignore_ascii_case("DateAdd")
+                    {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::Date;
+                    }
+                    if name.eq_ignore_ascii_case("Timer") {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::Double;
+                    }
+                    if name.eq_ignore_ascii_case("Format")
+                        || name.eq_ignore_ascii_case("Format$")
+                        || name.eq_ignore_ascii_case("Date$")
+                        || name.eq_ignore_ascii_case("Time$")
+                        || name.eq_ignore_ascii_case("InputBox")
+                    {
+                        for idx in indices {
+                            let _ = self.infer_expression_type(idx);
+                        }
+                        return VbType::String;
                     }
                     if name.eq_ignore_ascii_case("Len") || name.eq_ignore_ascii_case("InStr") {
                         for idx in indices {
@@ -1321,6 +1506,20 @@ impl SemanticAnalyzer {
                             _ => VbType::Variant,
                         };
                     }
+                    if obj_name.eq_ignore_ascii_case("App") {
+                        return match member.to_ascii_uppercase().as_str() {
+                            "PATH" | "EXENAME" | "TITLE" => VbType::String,
+                            "MAJOR" | "MINOR" | "REVISION" => VbType::Long,
+                            "HINSTANCE" => VbType::LongLong,
+                            _ => VbType::Variant,
+                        };
+                    }
+                    if obj_name.eq_ignore_ascii_case("Screen") {
+                        return match member.to_ascii_uppercase().as_str() {
+                            "WIDTH" | "HEIGHT" | "TWIPSPERPIXELX" | "TWIPSPERPIXELY" | "MOUSEPOINTER" => VbType::Long,
+                            _ => VbType::Variant,
+                        };
+                    }
                 }
                 let obj_ty = self.infer_expression_type(object);
                 if let VbType::UserDefined(ref udt_name) = obj_ty {
@@ -1415,5 +1614,47 @@ pub fn is_intrinsic_function(name: &str) -> bool {
             | "CDATE"
             | "CCUR"
             | "CVAR"
+            | "FREEFILE"
+            | "EOF"
+            | "LOF"
+            | "LOC"
+            | "SEEK"
+            | "FORMAT"
+            | "DATE"
+            | "TIME"
+            | "NOW"
+            | "TIMER"
+            | "YEAR"
+            | "MONTH"
+            | "DAY"
+            | "HOUR"
+            | "MINUTE"
+            | "SECOND"
+            | "DATESERIAL"
+            | "TIMESERIAL"
+            | "DATEADD"
+            | "DATEDIFF"
+            | "MSGBOX"
+            | "INPUTBOX"
+            | "SHELL"
+            | "DOEVENTS"
     )
+}
+
+fn builtin_vba_constant_or_zero_arg_type(name: &str) -> Option<VbType> {
+    match name.to_ascii_uppercase().as_str() {
+        "FREEFILE" => Some(VbType::Long),
+        "NOW" | "DATE" | "TIME" => Some(VbType::Date),
+        "DATE$" | "TIME$" => Some(VbType::String),
+        "TIMER" => Some(VbType::Double),
+        "VBCRLF" | "VBCR" | "VBLF" | "VBTAB" | "VBNEWLINE" | "VBNULLSTRING" | "VBNULLCHAR" => {
+            Some(VbType::String)
+        }
+        "VBOKONLY" | "VBOKCANCEL" | "VBABORTRETRYIGNORE" | "VBYESNOCANCEL" | "VBYESNO"
+        | "VBRETRYCANCEL" | "VBCRITICAL" | "VBQUESTION" | "VBEXCLAMATION" | "VBINFORMATION"
+        | "VBOK" | "VBCANCEL" | "VBABORT" | "VBRETRY" | "VBIGNORE" | "VBYES" | "VBNO"
+        | "VBHIDE" | "VBNORMALFOCUS" | "VBMINIMIZEDFOCUS" | "VBMAXIMIZEDFOCUS"
+        | "VBNORMALNOFOCUS" | "VBMINIMIZEDNOFOCUS" => Some(VbType::Long),
+        _ => None,
+    }
 }

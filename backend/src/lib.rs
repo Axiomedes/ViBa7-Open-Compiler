@@ -64,6 +64,14 @@ pub struct Backend {
     toolchain: Option<Toolchain>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmitOptions {
+    pub emit_main_wrapper: bool,
+    pub emit_dll_exports: bool,
+    pub emit_ocx_exports: bool,
+    pub debug: bool,
+}
+
 impl Backend {
     pub fn new(target: &str) -> Self {
         let arch = TargetArch::parse(target).unwrap_or(TargetArch::Win64);
@@ -90,6 +98,16 @@ impl Backend {
         self.emitter.emit_module(module, emit_main_wrapper)
     }
 
+    /// Emit textual LLVM IR with full options (main wrapper, DLL/OCX exports).
+    pub fn emit_llvm_ir_with_options(&self, module: &IrModule, options: &EmitOptions) -> String {
+        self.emitter.emit_module_with_options(
+            module,
+            options.emit_main_wrapper,
+            options.emit_dll_exports,
+            options.emit_ocx_exports,
+        )
+    }
+
     /// Compile IrModule directly to a native Windows COFF object file (.obj).
     pub fn compile_to_object(
         &self,
@@ -97,13 +115,37 @@ impl Backend {
         output_obj: &Path,
         emit_main_wrapper: bool,
     ) -> Result<(), BackendError> {
+        self.compile_to_object_with_options(
+            module,
+            output_obj,
+            &EmitOptions {
+                emit_main_wrapper,
+                emit_dll_exports: false,
+                emit_ocx_exports: false,
+                debug: false,
+            },
+        )
+    }
+
+    /// Compile IrModule directly to a native Windows COFF object file (.obj) with EmitOptions.
+    pub fn compile_to_object_with_options(
+        &self,
+        module: &IrModule,
+        output_obj: &Path,
+        options: &EmitOptions,
+    ) -> Result<(), BackendError> {
         let toolchain = self
             .toolchain
             .as_ref()
             .ok_or(ToolchainError::CompilerNotFound)?;
 
-        let llvm_ir = self.emit_llvm_ir(module, emit_main_wrapper);
-        toolchain.compile_llvm_ir_to_obj_for_target(&llvm_ir, self.arch.triple(), output_obj)?;
+        let llvm_ir = self.emit_llvm_ir_with_options(module, options);
+        toolchain.compile_llvm_ir_to_obj_with_debug(
+            &llvm_ir,
+            self.arch.triple(),
+            output_obj,
+            options.debug,
+        )?;
         Ok(())
     }
 

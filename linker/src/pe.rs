@@ -23,6 +23,7 @@ pub enum PeError {
 pub struct PeInfo {
     pub machine: u16,
     pub section_count: u16,
+    pub characteristics: u16,
     pub magic: u16,
     pub entry_point: u32,
     pub image_base: u64,
@@ -30,6 +31,9 @@ pub struct PeInfo {
 }
 
 impl PeInfo {
+    pub fn is_dll(&self) -> bool {
+        (self.characteristics & 0x2000) != 0
+    }
     /// Inspect and validate that a binary file is a valid PE32 (x86) or PE32+ (x64) executable.
     pub fn inspect<P: AsRef<Path>>(path: P) -> Result<Self, PeError> {
         let mut file = File::open(path)?;
@@ -68,6 +72,7 @@ impl PeInfo {
             return Err(PeError::InvalidMachine(machine));
         }
         let section_count = u16::from_le_bytes([coff_header[2], coff_header[3]]);
+        let characteristics = u16::from_le_bytes([coff_header[18], coff_header[19]]);
 
         // 3. Read Optional Header (PE32 or PE32+)
         let mut opt_magic_buf = [0u8; 2];
@@ -116,6 +121,7 @@ impl PeInfo {
         Ok(Self {
             machine,
             section_count,
+            characteristics,
             magic,
             entry_point,
             image_base,

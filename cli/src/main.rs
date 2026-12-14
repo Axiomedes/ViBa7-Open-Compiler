@@ -6,12 +6,12 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use vb6_backend::{Backend, TargetArch};
+use vb6_backend::{Backend, EmitOptions, TargetArch};
 use vb6_compiler::ir::compile_to_ir_for_target;
 use vb6_compiler::parse_source_with_defines;
 use vb6_compiler::preprocessor::Defines;
 use vb6_compiler::semantic::SemanticAnalyzer;
-use vb6_linker::Linker;
+use vb6_linker::{LinkMode, LinkOptions, Linker};
 use vb6_project::VbProject;
 
 const COMPILER_NAME: &str = "vb7c";
@@ -21,7 +21,7 @@ const COMPILER_VERSION: &str = "0.2.0";
 #[command(name = "vb7c")]
 #[command(author = "ViBa7 / VB6 Open Compiler Contributors")]
 #[command(version = COMPILER_VERSION)]
-#[command(about = "ViBa7 Dual-Target Compiler (Win32 PE32 / Win64 PE32+) for ViBa7-x86 IDE and VB6", long_about = None)]
+#[command(about = "ViBa7 Dual-Target Compiler (Win32 PE32 / Win64 PE32+) v0.2.0 [2026-12-14]\nTarget: ViBa7-x86 IDE & VB6 | License: GPL-3.0-or-later (https://github.com/Axiomedes/ViBa7-Open-Compiler)", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     subcommand: Option<Commands>,
@@ -318,6 +318,29 @@ fn execute_command(command_name: &'static str, args: &BuildCheckArgs) -> i32 {
         );
     }
 
+    let link_mode = match LinkMode::parse(&args.mode) {
+        Ok(m) => m,
+        Err(err) => {
+            return emit_failure(
+                command_name,
+                arch,
+                is_json,
+                3,
+                start.elapsed().as_millis(),
+                vec![DiagnosticJson {
+                    id: "VB7C_CLI_005".to_string(),
+                    severity: "error",
+                    file: String::new(),
+                    line: 0,
+                    column: 0,
+                    message: err.to_string(),
+                }],
+                0,
+                0,
+            );
+        }
+    };
+
     let ext = input_path
         .extension()
         .and_then(|s| s.to_str())
@@ -326,7 +349,7 @@ fn execute_command(command_name: &'static str, args: &BuildCheckArgs) -> i32 {
 
     let output_exe = args.output.clone().unwrap_or_else(|| {
         let mut p = input_path.clone();
-        p.set_extension("exe");
+        p.set_extension(link_mode.default_extension());
         p
     });
 
@@ -337,10 +360,10 @@ fn execute_command(command_name: &'static str, args: &BuildCheckArgs) -> i32 {
     }
 
     let result = match ext.as_str() {
-        "bas" | "frm" | "cls" => {
-            compile_single_source_file(command_name, input_path, &output_exe, arch, args, is_json)
+        "bas" | "frm" | "cls" | "ctl" => {
+            compile_single_source_file(command_name, input_path, &output_exe, arch, link_mode, args, is_json)
         }
-        "vbp" => compile_vbp_project(command_name, input_path, &output_exe, arch, args, is_json),
+        "vbp" => compile_vbp_project(command_name, input_path, &output_exe, arch, link_mode, args, is_json),
         _ => Err((
             3,
             vec![DiagnosticJson {
@@ -359,6 +382,15 @@ fn execute_command(command_name: &'static str, args: &BuildCheckArgs) -> i32 {
     match result {
         Ok((files_compiled, total_lines, out_bin)) => {
             let duration_ms = start.elapsed().as_millis();
+            let out_pdb = if args.debug {
+                out_bin.as_ref().map(|p| {
+                    let mut pdb = p.clone();
+                    pdb.set_extension("pdb");
+                    pdb.display().to_string()
+                })
+            } else {
+                None
+            };
             if is_json {
                 let payload = ViBaCompilerOutput {
                     protocol_version: "1.0",
@@ -373,7 +405,7 @@ fn execute_command(command_name: &'static str, args: &BuildCheckArgs) -> i32 {
                     exit_code: 0,
                     duration_ms,
                     output_binary: out_bin.map(|p| p.display().to_string()),
-                    output_pdb: None,
+                    output_pdb: out_pdb,
                     diagnostics: Vec::new(),
                     statistics: StatisticsJson {
                         files_compiled,
@@ -453,6 +485,7 @@ fn compile_single_source_file(
     source_path: &Path,
     output_exe: &Path,
     arch: TargetArch,
+    link_mode: LinkMode,
     args: &BuildCheckArgs,
     is_json: bool,
 ) -> Result<CompileSuccess, CompileErr> {
@@ -579,9 +612,16 @@ fn compile_single_source_file(
         println!("\n=== VB7 IR ===\n{}\n==============\n", ir_text);
     }
 
+    let emit_opts = EmitOptions {
+        emit_main_wrapper: !link_mode.is_library(),
+        emit_dll_exports: link_mode.is_library(),
+        emit_ocx_exports: link_mode == LinkMode::Ocx,
+        debug: args.debug,
+    };
+
     let backend = Backend::new(arch.spec_name());
     if args.emit_llvm && !is_json {
-        let llvm_ir = backend.emit_llvm_ir(&ir, true);
+        let llvm_ir = backend.emit_llvm_ir_with_options(&ir, &emit_opts);
         println!("\n=== LLVM IR ===\n{}\n===============\n", llvm_ir);
     }
 
@@ -589,7 +629,7 @@ fn compile_single_source_file(
     let temp_obj = temp_dir.join(format!("vb7_build_{}.obj", std::process::id()));
 
     backend
-        .compile_to_object(&ir, &temp_obj, true)
+        .compile_to_object_with_options(&ir, &temp_obj, &emit_opts)
         .map_err(|e| {
             (
                 10,
@@ -622,8 +662,22 @@ fn compile_single_source_file(
         )
     })?;
 
+    let pdb_path = if args.debug {
+        let mut p = output_exe.to_path_buf();
+        p.set_extension("pdb");
+        Some(p)
+    } else {
+        None
+    };
+
+    let link_opts = LinkOptions {
+        mode: Some(link_mode),
+        debug: args.debug,
+        pdb_path: pdb_path.clone(),
+    };
+
     let pe_info = linker
-        .link_executable_for_target(&[&temp_obj], output_exe, arch.triple())
+        .link_with_options(&[&temp_obj], output_exe, arch.triple(), &link_opts)
         .map_err(|e| {
             (
                 10,
@@ -643,12 +697,15 @@ fn compile_single_source_file(
     let _ = std::fs::remove_file(&temp_obj);
 
     if !is_json {
-        println!("\n[SUCCESS] Built native Windows {} executable: {}", arch.spec_name(), output_exe.display());
+        println!("\n[SUCCESS] Built native Windows {} binary: {}", arch.spec_name(), output_exe.display());
         println!("  Machine:       0x{:04X}", pe_info.machine);
-        println!("  Format:        0x{:04X}", pe_info.magic);
+        println!("  Format:        0x{:04X} ({})", pe_info.magic, if pe_info.is_dll() { "DLL/OCX" } else { "EXE" });
         println!("  Subsystem:     {}", pe_info.subsystem);
         println!("  Sections:      {}", pe_info.section_count);
         println!("  Entry Point:   0x{:08X}", pe_info.entry_point);
+        if let Some(ref pdb) = pdb_path {
+            println!("  PDB Symbols:   {}", pdb.display());
+        }
     }
 
     Ok((1, total_lines, Some(output_exe.to_path_buf())))
@@ -659,6 +716,7 @@ fn compile_vbp_project(
     project_path: &Path,
     output_exe: &Path,
     arch: TargetArch,
+    link_mode: LinkMode,
     args: &BuildCheckArgs,
     is_json: bool,
 ) -> Result<CompileSuccess, CompileErr> {
@@ -874,9 +932,16 @@ fn compile_vbp_project(
         println!("\n=== VB7 IR ===\n{}\n==============\n", ir_text);
     }
 
+    let emit_opts = EmitOptions {
+        emit_main_wrapper: !link_mode.is_library(),
+        emit_dll_exports: link_mode.is_library(),
+        emit_ocx_exports: link_mode == LinkMode::Ocx,
+        debug: args.debug,
+    };
+
     let backend = Backend::new(arch.spec_name());
     if args.emit_llvm && !is_json {
-        let llvm_ir = backend.emit_llvm_ir(&ir, true);
+        let llvm_ir = backend.emit_llvm_ir_with_options(&ir, &emit_opts);
         println!("\n=== LLVM IR ===\n{}\n===============\n", llvm_ir);
     }
 
@@ -884,7 +949,7 @@ fn compile_vbp_project(
     let temp_obj = temp_dir.join(format!("vb7_proj_{}.obj", std::process::id()));
 
     backend
-        .compile_to_object(&ir, &temp_obj, true)
+        .compile_to_object_with_options(&ir, &temp_obj, &emit_opts)
         .map_err(|e| {
             (
                 10,
@@ -917,8 +982,22 @@ fn compile_vbp_project(
         )
     })?;
 
+    let pdb_path = if args.debug {
+        let mut p = output_exe.to_path_buf();
+        p.set_extension("pdb");
+        Some(p)
+    } else {
+        None
+    };
+
+    let link_opts = LinkOptions {
+        mode: Some(link_mode),
+        debug: args.debug,
+        pdb_path: pdb_path.clone(),
+    };
+
     let pe_info = linker
-        .link_executable_for_target(&[&temp_obj], output_exe, arch.triple())
+        .link_with_options(&[&temp_obj], output_exe, arch.triple(), &link_opts)
         .map_err(|e| {
             (
                 10,
@@ -940,8 +1019,12 @@ fn compile_vbp_project(
     if !is_json {
         println!("\n[SUCCESS] Project successfully compiled ({}): {}", arch.spec_name(), output_exe.display());
         println!("  Machine:       0x{:04X}", pe_info.machine);
-        println!("  Format:        0x{:04X}", pe_info.magic);
+        println!("  Format:        0x{:04X} ({})", pe_info.magic, if pe_info.is_dll() { "DLL/OCX" } else { "EXE" });
+        println!("  Subsystem:     {}", pe_info.subsystem);
         println!("  Sections:      {}", pe_info.section_count);
+        if let Some(ref pdb) = pdb_path {
+            println!("  PDB Symbols:   {}", pdb.display());
+        }
     }
 
     Ok((files_compiled, total_lines, Some(output_exe.to_path_buf())))

@@ -10,6 +10,48 @@ use thiserror::Error;
 
 static LINKER_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkMode {
+    Gui,
+    Console,
+    Dll,
+    Ocx,
+}
+
+impl LinkMode {
+    pub fn parse(s: &str) -> Result<Self, LinkerError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "gui" | "exe" | "win" => Ok(Self::Gui),
+            "console" | "cui" => Ok(Self::Console),
+            "dll" => Ok(Self::Dll),
+            "ocx" => Ok(Self::Ocx),
+            other => Err(LinkerError::Execution(format!(
+                "Unsupported PE mode '{}'. Expected 'gui', 'console', 'dll', or 'ocx'.",
+                other
+            ))),
+        }
+    }
+
+    pub fn is_library(&self) -> bool {
+        matches!(self, Self::Dll | Self::Ocx)
+    }
+
+    pub fn default_extension(&self) -> &'static str {
+        match self {
+            Self::Gui | Self::Console => "exe",
+            Self::Dll => "dll",
+            Self::Ocx => "ocx",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LinkOptions {
+    pub mode: Option<LinkMode>,
+    pub debug: bool,
+    pub pdb_path: Option<PathBuf>,
+}
+
 #[derive(Debug, Error)]
 pub enum LinkerError {
     #[error("Linker tool not found. Checked default locations and PATH.")]
@@ -157,6 +199,28 @@ impl Linker {
         output_exe: &Path,
         target_triple: &str,
     ) -> Result<PeInfo, LinkerError> {
+        self.link_with_options(
+            obj_files,
+            output_exe,
+            target_triple,
+            &LinkOptions {
+                mode: Some(LinkMode::Console),
+                debug: false,
+                pdb_path: None,
+            },
+        )
+    }
+
+    /// Link object files into a native Windows PE32 / PE32+ binary (GUI, Console, DLL, or OCX)
+    /// with optional CodeView / PDB debug symbol emission.
+    pub fn link_with_options(
+        &self,
+        obj_files: &[&Path],
+        output_bin: &Path,
+        target_triple: &str,
+        options: &LinkOptions,
+    ) -> Result<PeInfo, LinkerError> {
+        let mode = options.mode.unwrap_or(LinkMode::Console);
         let is_64bit = !target_triple.starts_with("i686") && !target_triple.starts_with("i386");
         let lib_paths = if is_64bit {
             &self.lib_paths_x64
@@ -181,6 +245,9 @@ impl Linker {
             .arg("-target")
             .arg(target_triple)
             .arg("-Wno-override-module");
+        if options.debug {
+            compile_cmd.arg("-g");
+        }
 
         for inc in &self.include_paths {
             compile_cmd.arg("-isystem").arg(inc);
@@ -209,6 +276,29 @@ impl Linker {
         cmd.arg("-target").arg(target_triple);
         cmd.arg("-Wno-override-module");
 
+        if options.debug {
+            cmd.arg("-g");
+        }
+
+        match mode {
+            LinkMode::Console => {
+                cmd.arg("-Wl,/SUBSYSTEM:CONSOLE");
+            }
+            LinkMode::Gui => {
+                cmd.arg("-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup");
+            }
+            LinkMode::Dll | LinkMode::Ocx => {
+                cmd.arg("-shared");
+            }
+        }
+
+        if options.debug {
+            cmd.arg("-Wl,/DEBUG");
+            if let Some(ref pdb) = options.pdb_path {
+                cmd.arg(format!("-Wl,/PDB:{}", pdb.display()));
+            }
+        }
+
         for obj in obj_files {
             cmd.arg(obj);
         }
@@ -218,7 +308,7 @@ impl Linker {
             cmd.arg(format!("-L{}", lib.display()));
         }
 
-        cmd.arg("-o").arg(output_exe);
+        cmd.arg("-o").arg(output_bin);
 
         // Standard Windows system libraries
         cmd.arg("-luser32");
@@ -238,14 +328,14 @@ impl Linker {
             )));
         }
 
-        if !output_exe.exists() {
+        if !output_bin.exists() {
             return Err(LinkerError::Execution(
-                "Executable file was not created by linker".to_string(),
+                "Output binary file was not created by linker".to_string(),
             ));
         }
 
-        // Inspect and validate the generated PE32+ file
-        let pe_info = PeInfo::inspect(output_exe)?;
+        // Inspect and validate the generated PE32 / PE32+ file
+        let pe_info = PeInfo::inspect(output_bin)?;
         Ok(pe_info)
     }
 }

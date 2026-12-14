@@ -68,7 +68,7 @@ El motor heredado de `vb6c` aporta una base sólida con **100% de pruebas pasand
 - Ampliación de controles intrínsecos en `vb7_runtime` y `controls.rs`: `ListBox`, `ComboBox`, `PictureBox`, `HScrollBar`, `VScrollBar`, `Shape`, `Line`, `Menu` (desde `.frm` `Begin VB.Menu`), `Control Arrays` (`Index`).
 - Funciones estándar faltantes de `VBA`: `Format$`, `Date`/`Time`/`Now`/`DateAdd`/`DateDiff`, `MsgBox` como función con retorno, `InputBox`, `Shell`, `App` object (`App.Path`, `App.EXEName`, `App.Title`), `Screen` object.
 
-### Hito 22 — Emisión de Bibliotecas (`--mode dll` / `--mode ocx`), Consola y PDB
+### Hito 22 — Emisión de Bibliotecas (`--mode dll` / `--mode ocx`), Consola y PDB `[COMPLETADO]`
 *Objetivo: Permitir que ViBa7-x86 compile DLLs, OCXs y aplicaciones de consola en x32/x64.*
 - `--mode console` (`IMAGE_SUBSYSTEM_WINDOWS_CUI`) vs `--mode gui` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`).
 - `--mode dll` (`PE32` / `PE32+` DLL con `DllMain` y exportaciones).

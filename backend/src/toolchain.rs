@@ -72,6 +72,17 @@ impl Toolchain {
         target_triple: &str,
         output_obj: &Path,
     ) -> Result<(), ToolchainError> {
+        self.compile_llvm_ir_to_obj_with_debug(llvm_ir, target_triple, output_obj, false)
+    }
+
+    /// Compile textual LLVM IR to a native Windows COFF object file (.obj) with optional debug info.
+    pub fn compile_llvm_ir_to_obj_with_debug(
+        &self,
+        llvm_ir: &str,
+        target_triple: &str,
+        output_obj: &Path,
+        debug: bool,
+    ) -> Result<(), ToolchainError> {
         let count = TOOLCHAIN_COUNTER.fetch_add(1, Ordering::Relaxed);
         let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -81,10 +92,14 @@ impl Toolchain {
         let temp_ll = temp_dir.join(format!("vb7_tmp_{}_{}_{}.ll", std::process::id(), time, count));
         std::fs::write(&temp_ll, llvm_ir)?;
 
-        let output = Command::new(&self.clang_path)
-            .arg("-target")
+        let mut cmd = Command::new(&self.clang_path);
+        cmd.arg("-target")
             .arg(target_triple)
-            .arg("-Wno-override-module")
+            .arg("-Wno-override-module");
+        if debug {
+            cmd.arg("-g");
+        }
+        let output = cmd
             .arg("-c")
             .arg(&temp_ll)
             .arg("-o")

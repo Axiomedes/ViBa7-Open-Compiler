@@ -313,6 +313,17 @@ impl LlvmEmitter {
 
     /// Translate an entire IrModule into LLVM IR.
     pub fn emit_module(&self, module: &IrModule, emit_main_wrapper: bool) -> String {
+        self.emit_module_with_options(module, emit_main_wrapper, false, false)
+    }
+
+    /// Translate an entire IrModule into LLVM IR with optional DLL/OCX exports and entrypoints.
+    pub fn emit_module_with_options(
+        &self,
+        module: &IrModule,
+        emit_main_wrapper: bool,
+        emit_dll_exports: bool,
+        emit_ocx_exports: bool,
+    ) -> String {
         let mut out = String::new();
 
         // Header: Data layout and target triple
@@ -610,6 +621,9 @@ impl LlvmEmitter {
             if func.name.eq_ignore_ascii_case("Main") {
                 has_main_sub = true;
             }
+            let is_export = emit_dll_exports
+                && !func.name.contains("__")
+                && !func.name.eq_ignore_ascii_case("Main");
             out.push_str(&self.emit_function(
                 func,
                 &string_constants,
@@ -617,6 +631,7 @@ impl LlvmEmitter {
                 &module.udt_layouts,
                 &module.class_layouts,
                 &externals_map,
+                is_export,
             ));
             out.push('\n');
 
@@ -662,8 +677,47 @@ impl LlvmEmitter {
             }
         }
 
-        // Standard C main entry point wrapper
-        if emit_main_wrapper && has_main_sub {
+        // Standard C main entry point wrapper or DLL/OCX entrypoints
+        if emit_dll_exports {
+            let cc = if self.is_64bit { "" } else { "x86_stdcallcc " };
+            out.push_str("; DLL entry point wrapper\n");
+            out.push_str(&format!(
+                "define {}i32 @DllMain(ptr %hinstDLL, i32 %fdwReason, ptr %lpvReserved) {{\n",
+                cc
+            ));
+            out.push_str("entry:\n");
+            out.push_str("  %is_attach = icmp eq i32 %fdwReason, 1\n");
+            out.push_str("  br i1 %is_attach, label %attach, label %check_detach\n");
+            out.push_str("attach:\n");
+            out.push_str("  call void @vb6_init()\n");
+            if has_main_sub {
+                out.push_str("  call void @\"Main\"()\n");
+            }
+            out.push_str("  ret i32 1\n");
+            out.push_str("check_detach:\n");
+            out.push_str("  %is_detach = icmp eq i32 %fdwReason, 0\n");
+            out.push_str("  br i1 %is_detach, label %detach, label %done\n");
+            out.push_str("detach:\n");
+            out.push_str("  call void @vb6_shutdown()\n");
+            out.push_str("  ret i32 1\n");
+            out.push_str("done:\n");
+            out.push_str("  ret i32 1\n");
+            out.push_str("}\n");
+
+            if emit_ocx_exports {
+                out.push_str("\n; OCX / ActiveX control registration entrypoints\n");
+                for fn_name in ["DllCanUnloadNow", "DllRegisterServer", "DllUnregisterServer"] {
+                    out.push_str(&format!(
+                        "define dllexport {}i32 @\"{}\"( ) {{\nentry:\n  ret i32 0\n}}\n",
+                        cc, fn_name
+                    ));
+                }
+                out.push_str(&format!(
+                    "define dllexport {}i32 @\"DllGetClassObject\"(ptr %rclsid, ptr %riid, ptr %ppv) {{\nentry:\n  %has_ppv = icmp ne ptr %ppv, null\n  br i1 %has_ppv, label %zero_ppv, label %ret_err\nzero_ppv:\n  store ptr null, ptr %ppv\n  br label %ret_err\nret_err:\n  ret i32 -2147221231\n}}\n",
+                    cc
+                ));
+            }
+        } else if emit_main_wrapper && has_main_sub {
             out.push_str("; Standard executable entry point wrapper\n");
             out.push_str("define i32 @main() {\n");
             out.push_str("entry:\n");
@@ -758,6 +812,7 @@ impl LlvmEmitter {
         udt_layouts: &HashMap<String, UdtLayout>,
         class_layouts: &HashMap<String, ClassLayout>,
         externals_map: &HashMap<String, IrExternal>,
+        is_dllexport: bool,
     ) -> String {
         let mut out = String::new();
 
@@ -784,8 +839,10 @@ impl LlvmEmitter {
             })
             .collect();
 
+        let linkage = if is_dllexport { "dllexport " } else { "" };
         out.push_str(&format!(
-            "define {} @\"{}\"({}) {{\n",
+            "define {}{} @\"{}\"({}) {{\n",
+            linkage,
             ret_llvm_ty,
             func.name,
             params_str.join(", ")
